@@ -39,6 +39,14 @@ async function notificationIcon(avatar) {
 }
 
 const labels = new URL(self.location.href || `${self.location.origin}/sw.js`).searchParams;
+const workerBuild = 'dev';
+
+self.addEventListener('message', (event) => {
+  if (event.data?.type === 'mailflow_worker_version') {
+    event.ports[0]?.postMessage({ build: workerBuild });
+  }
+});
+
 const MESSAGE_ACTIONS = [
   { action: 'read', title: labels.get('read') || 'Mark as read' },
   { action: 'archive', title: labels.get('archive') || 'Archive' },

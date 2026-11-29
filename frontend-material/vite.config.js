@@ -2,6 +2,7 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import process from 'node:process';
 import { dirname, join } from 'node:path';
 
 // pdf.js fetches these at run time by URL rather than importing them, so Vite cannot see them:
@@ -39,8 +40,25 @@ function pdfjsRuntimeAssets() {
   };
 }
 
+// The active worker can report its own build even when an older tab registered its URL.
+function serviceWorkerBuild() {
+  return {
+    name: 'mailflow-service-worker-build',
+    apply: 'build',
+    generateBundle() {
+      const source = readFileSync(new URL('./public/sw.js', import.meta.url), 'utf8');
+      const build = JSON.stringify(process.env.VITE_BUILD_SHA || 'dev');
+      this.emitFile({
+        type: 'asset',
+        fileName: 'sw.js',
+        source: source.replace("const workerBuild = 'dev';", `const workerBuild = ${build};`),
+      });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), pdfjsRuntimeAssets()],
+  plugins: [react(), pdfjsRuntimeAssets(), serviceWorkerBuild()],
   // Module workers, so the pdf.js worker (an ES module) keeps its dynamic imports of the decoders.
   worker: { format: 'es' },
   server: {

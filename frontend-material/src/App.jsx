@@ -58,12 +58,36 @@ export default function App() {
   const noArchiveTitle = t('message.archived.noFolderTitle');
   const noArchiveBody = t('message.archived.noFolderBody');
   useEffect(() => {
-    if ('serviceWorker' in navigator) {
-      const labels = new URLSearchParams({ read: readLabel, archive: archiveLabel, noArchiveTitle, noArchiveBody });
-      navigator.serviceWorker.register(`/sw.js?${labels}`).catch((err) =>
-        console.warn('Service worker registration failed:', err)
-      );
+    const worker = navigator.serviceWorker;
+    if (!worker) return;
+    const labels = new URLSearchParams({
+      read: readLabel, archive: archiveLabel, noArchiveTitle, noArchiveBody,
+      build: import.meta.env.VITE_BUILD_SHA || 'dev',
+    });
+    let registration;
+    let checking = false;
+    let stopped = false;
+    async function checkForUpdate() {
+      if (checking) return;
+      checking = true;
+      try {
+        registration ??= await worker.register(`/sw.js?${labels}`, { updateViaCache: 'none' });
+        if (!stopped && registration.active) await registration.update();
+      } catch (err) {
+        console.warn('Service worker update failed:', err);
+      } finally {
+        checking = false;
+      }
     }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void checkForUpdate();
+    };
+    void checkForUpdate();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      stopped = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [readLabel, archiveLabel, noArchiveTitle, noArchiveBody]);
 
   useEffect(() => {

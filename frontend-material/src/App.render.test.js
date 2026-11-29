@@ -288,3 +288,43 @@ test('worker registration carries the current UI action and archive-failure labe
     else delete navigator.serviceWorker;
   }
 });
+
+test('checks the existing service worker again when the PWA returns to the foreground', async () => {
+  const registrations = [];
+  let updates = 0;
+  let visible = 'visible';
+  const visibility = () => document.dispatchEvent(new window.Event('visibilitychange'));
+  const worker = {
+    async register(url, options) {
+      registrations.push({ url, options });
+      return { active: {}, async update() { updates++; } };
+    },
+  };
+  Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: worker });
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visible });
+  globalThis.__VITE_ENV__.VITE_BUILD_SHA = 'candidate-worker';
+  try {
+    await mount(meExpired);
+    assert.equal(updates, 1);
+    assert.equal(new URL(registrations[0].url, window.location.href).searchParams.get('build'), 'candidate-worker');
+    assert.deepEqual(registrations[0].options, { updateViaCache: 'none' });
+    visible = 'hidden';
+    visibility();
+    await settle();
+    assert.equal(updates, 1);
+    visible = 'visible';
+    visibility();
+    visibility();
+    await settle();
+    assert.equal(updates, 2);
+    assert.equal(registrations.length, 1);
+    await unmount();
+    visibility();
+    await settle();
+    assert.equal(updates, 2);
+  } finally {
+    delete navigator.serviceWorker;
+    delete document.visibilityState;
+    delete globalThis.__VITE_ENV__.VITE_BUILD_SHA;
+  }
+});

@@ -122,3 +122,12 @@ test('registered UI translations remain available to background action and failu
   assert.equal(sw.shown[1].options.badge, '/badge-96.png?v=material-2');
   assert.equal(Object.hasOwn(sw.shown[0].options, 'icon'), false);
 });
+
+test('the running worker answers with its own build independently of the registration URL', async () => {
+  const sw = loadWorker(undefined, 'https://mail.example/sw.js?build=old-frontend');
+  const replies = [];
+  const ports = [{ postMessage: reply => replies.push(reply.build) }];
+  await sw.run('message', { data: { type: 'other' }, ports });
+  await sw.run('message', { data: { type: 'mailflow_worker_version' }, ports });
+  assert.deepEqual(replies, ['dev']);
+});
