@@ -6,13 +6,15 @@ import { runInNewContext } from 'node:vm';
 const source = readFileSync(new URL('../../public/sw.js', import.meta.url), 'utf8');
 const ORIGIN = 'https://mail.example.invalid';
 const AVATAR = '/api/notification-avatar/test-capability';
-function worker(fetchImpl = async () => new Response('png', { headers: { 'content-type': 'image/png' } }), timers = {}) {
+function worker(fetchImpl = async () => new Response('png', { headers: { 'content-type': 'image/png' } }), timers = {}, notifications = []) {
   const handlers = {}, shown = [], requests = [], badges = [];
   const self = {
     location: { origin: ORIGIN }, addEventListener: (name, fn) => { handlers[name] = fn; },
     clients: { matchAll: async () => [] },
     navigator: { setAppBadge: async n => { badges.push(n); }, clearAppBadge: async () => { badges.push(0); } },
-    registration: { showNotification: async (title, options) => { shown.push({ title, ...options }); } },
+    registration: {
+      getNotifications: async ({ tag }) => notifications.filter(item => item.tag === tag),
+      showNotification: async (title, options) => { shown.push({ title, ...options }); } },
   };
   runInNewContext(source, { self, URL, AbortController, setTimeout, clearTimeout, ...timers, fetch: (...args) => { requests.push(args); return fetchImpl(...args); } });
   return { shown, requests, badges, push: data => { let promise;handlers.push({ data: { json: () => data }, waitUntil: value => { promise = value; } });return promise; } };
@@ -60,4 +62,18 @@ test('pushes without an avatar omit even a supplied fallback icon and preserve b
   assert.equal(w.shown[0].badge, '/badge-96.png?v=material-2');
   assert.deepEqual(w.badges, []);
   await w.push({ unreadCount: 0 });assert.deepEqual(w.badges, [0]);
+});
+
+test('read push closes only the matching notification without showing a replacement', async () => {
+  const closed = [];
+  const notification = (name, data, tag = 'mailflow-new-mail') => ({ data, tag, close: () => closed.push(name) });
+  const w = worker(async url => new Response(JSON.stringify({ is_read: !url.endsWith('/unread') })), {}, [
+    notification('single', { messageId: 'read' }),
+    notification('group', { messageIds: ['read', 'unread'] }),
+    notification('unrelated', { messageId: 'other' }),
+    notification('other tag', { messageId: 'read' }, 'not-mail'),
+  ]);
+  await w.push({ type: 'mailflow_read', readMessageIds: ['read'] });
+  assert.deepEqual(closed, ['single']);
+  assert.deepEqual(w.shown, []);
 });

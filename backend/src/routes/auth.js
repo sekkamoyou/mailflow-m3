@@ -9,7 +9,7 @@ import QRCode from 'qrcode';
 import { query, pool, withTransaction } from '../services/db.js';
 import { imapManager } from '../index.js';
 import { decrypt, encrypt } from '../services/encryption.js';
-import { pushConfigured } from '../services/pushNotifications.js';
+import { pushConfigured, recordMailNotification } from '../services/pushNotifications.js';
 import { validateHost, resolveForConnection } from '../services/hostValidation.js';
 import { createSmtpTransport } from '../services/smtpTransport.js';
 import { getConnectionPolicy } from '../services/connectionPolicy.js';
@@ -1240,6 +1240,13 @@ router.post('/push/subscribe', async (req, res) => {
     console.error('push/subscribe error:', err.message);
     res.status(500).json({ error: 'Failed to save push subscription.' });
   }
+});
+
+// The updated service worker reports a visible Android new-mail notification.
+router.post('/push/notification-receipt', (req, res) => {
+  if (!req.session.userId) return res.sendStatus(401);
+  if (!recordMailNotification(req.session.userId, req.body || {})) return res.sendStatus(400);
+  res.sendStatus(204);
 });
 
 // Remove a push subscription when the user disables notifications.

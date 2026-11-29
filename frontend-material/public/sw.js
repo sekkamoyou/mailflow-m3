@@ -54,6 +54,11 @@ self.addEventListener('push', (event) => {
     return;
   }
 
+  if (data.type === 'mailflow_read') {
+    event.waitUntil(dismissFromReadPush(data.readMessageIds));
+    return;
+  }
+
   const {
     title       = 'MailFlow M3',
     body        = 'New message',
@@ -89,18 +94,24 @@ self.addEventListener('push', (event) => {
         // Skipping it — even when a client is focused — causes WebKit to log a
         // user-visible-notification violation and will eventually revoke push permission.
         // The in-app WebSocket toast still fires independently via the open client.
+        const ua = self.navigator?.userAgent || '';
+        const reportReceipt = /Android.*Chrome\//.test(ua) && !/SamsungBrowser|EdgA|OPR|; wv/.test(ua);
+        const ids = messageId ? [messageId] : messageIds;
+        const notificationId = reportReceipt && ids?.length ? crypto.randomUUID() : undefined;
         promises.push(
           notificationIcon(avatar).then(resolvedIcon => self.registration.showNotification(title, {
             body,
             ...(resolvedIcon ? { icon: resolvedIcon } : {}),
             badge: appImage(badge, '/badge-96.png'),
-            data:  { url, messageId, messageIds },
+            data:  { url, messageId, messageIds, ...(notificationId ? { notificationId } : {}) },
             ...(messageId ? { actions: MESSAGE_ACTIONS } : {}),
             // Replace any existing MailFlow notification so rapid arrivals
             // don't stack unboundedly in the notification center.
             tag:      'mailflow-new-mail',
             renotify: true,
-          }))
+          })).then(() => {
+            if (notificationId) return reportMailNotification(notificationId, ids);
+          })
         );
 
         for (const client of clients) {
@@ -168,6 +179,41 @@ function apiRequest(method, path, body) {
     headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'MailFlow' },
     body: JSON.stringify(body),
   });
+}
+
+async function reportMailNotification(notificationId, messageIds) {
+  try {
+    const subscription = await self.registration.pushManager.getSubscription();
+    if (subscription) {
+      await apiRequest('POST', '/api/auth/push/notification-receipt', {
+        endpoint: subscription.endpoint, notificationId, messageIds,
+      });
+    }
+  } catch { /* A receipt failure must not affect the visible new-mail alert. */ }
+}
+
+self.addEventListener('notificationclose', (event) => {
+  const { notificationId } = event.notification.data || {};
+  if (notificationId) event.waitUntil(reportMailNotification(notificationId, []));
+});
+
+async function dismissFromReadPush(readMessageIds) {
+  if (!Array.isArray(readMessageIds) || !readMessageIds.length) return;
+  const read = new Set(readMessageIds);
+  const notifications = await self.registration.getNotifications({ tag: 'mailflow-new-mail' });
+  await Promise.all(notifications.map(async (notification) => {
+    const { messageId, messageIds } = notification.data || {};
+    const members = messageId ? [messageId] : messageIds;
+    if (!Array.isArray(members) || !members.length || !members.every(id => typeof id === 'string' && id)) return;
+    if (!members.some(id => read.has(id))) return;
+    try {
+      const statuses = await Promise.all(members.map(async id => {
+        const response = await apiRequest('GET', '/api/mail/messages/' + encodeURIComponent(id));
+        return response.ok && (await response.json()).is_read === true;
+      }));
+      if (statuses.every(Boolean)) notification.close();
+    } catch { /* An unavailable or signed-out session must not hide mail. */ }
+  }));
 }
 
 // Run a notification button without opening the app. Resolves 'done', 'no-archive-folder', or

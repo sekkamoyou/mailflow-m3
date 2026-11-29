@@ -4,12 +4,12 @@ vi.mock('web-push', () => ({ default: { setVapidDetails: vi.fn(), sendNotificati
 import { query } from './db.js';
 import webPush from 'web-push';
 import { verifyNotificationAvatarToken } from './notificationAvatar.js';
-let sendPushToUser, original;
+let sendPushToUser, sendReadPush, recordMailNotification, original;
 const MID = '11111111-1111-4111-8111-111111111111';
 beforeAll(async () => {
   original = { VAPID_PUBLIC_KEY: process.env.VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY: process.env.VAPID_PRIVATE_KEY, SESSION_SECRET: process.env.SESSION_SECRET };
   process.env.VAPID_PUBLIC_KEY = 'test-public';process.env.VAPID_PRIVATE_KEY = 'test-private';process.env.SESSION_SECRET = 'test-push-avatar-signing-key-123456789';
-  ({ sendPushToUser } = await import('./pushNotifications.js'));
+  ({ sendPushToUser, sendReadPush, recordMailNotification } = await import('./pushNotifications.js'));
 });
 afterAll(() => { for (const [key, value] of Object.entries(original)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
 beforeEach(() => {
@@ -68,5 +68,33 @@ describe('avatar metadata in device-scoped Web Push payloads', () => {
     await sendPushToUser('user-1', { title: 'Scheduled', url: '/?scheduled=one' });
     expect(JSON.parse(webPush.sendNotification.mock.calls[0][1])).toEqual({ title: 'Scheduled', url: '/?scheduled=one' });
     expect(query).toHaveBeenLastCalledWith('DELETE FROM push_subscriptions WHERE id = ANY($1)', [[1]]);
+  });
+});
+
+describe('read notification delivery', () => {
+  const id = '22222222-2222-4222-8222-222222222222';
+  const endpoint = 'https://push.example.invalid/1';
+  const receipt = { endpoint, notificationId: id, messageIds: [MID] };
+
+  it('only targets registered device receipts matching the affected mail and user', async () => {
+    recordMailNotification('read-user', receipt);
+    await sendReadPush('other-user', [MID]);
+    await sendReadPush('read-user', [id]);
+    expect(query).not.toHaveBeenCalled();
+    query.mockResolvedValueOnce({ rows: [{ id: 1, endpoint, p256dh: 'test', auth: 'test' }] });
+    await sendReadPush('read-user', [MID, id]);
+    expect(query.mock.calls[0][1]).toEqual(['read-user', [endpoint]]);
+    expect(JSON.parse(webPush.sendNotification.mock.calls[0][1])).toEqual({ type: 'mailflow_read', readMessageIds: [MID] });
+    expect(webPush.sendNotification.mock.calls[0][2]).toMatchObject({ TTL: 90 });
+    await sendReadPush('read-user', [MID]);
+    expect(webPush.sendNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the receipt for a dismissed notification and rejects malformed receipt IDs', async () => {
+    expect(recordMailNotification('dismissed-user', { ...receipt, messageIds: ['bad'] })).toBe(false);
+    expect(recordMailNotification('dismissed-user', receipt)).toBe(true);
+    expect(recordMailNotification('dismissed-user', { ...receipt, messageIds: [] })).toBe(true);
+    await sendReadPush('dismissed-user', [MID]);
+    expect(query).not.toHaveBeenCalled();
   });
 });

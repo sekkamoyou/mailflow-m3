@@ -11,6 +11,46 @@ const vapidSubject =
   process.env.VAPID_SUBJECT ||
   (process.env.APP_URL ? process.env.APP_URL : 'mailto:admin@mailflow.local');
 
+// shortcut: recent notification receipts live in this process; after a restart,
+// background dismissal resumes when the updated worker displays another arrival.
+const displayedMail = new Map();
+const RECEIPT_TTL = 24 * 60 * 60 * 1000;
+
+export function recordMailNotification(userId, { endpoint, notificationId, messageIds }) {
+  if (typeof endpoint !== 'string' || !endpoint || endpoint.length > 2048 ||
+      typeof notificationId !== 'string' || !UUID_RE.test(notificationId) ||
+      !Array.isArray(messageIds) || messageIds.length > 25 ||
+      !messageIds.every(id => typeof id === 'string' && UUID_RE.test(id))) return false;
+  const key = userId + '\n' + endpoint;
+  if (!messageIds.length) {
+    if (displayedMail.get(key)?.notificationId === notificationId) displayedMail.delete(key);
+    return true;
+  }
+  displayedMail.delete(key);
+  displayedMail.set(key, { userId, endpoint, notificationId, pending: new Set(messageIds), expires: Date.now() + RECEIPT_TTL });
+  if (displayedMail.size > 1024) displayedMail.delete(displayedMail.keys().next().value);
+  return true;
+}
+
+export async function sendReadPush(userId, messageIds) {
+  if (!pushConfigured || !displayedMail.size) return;
+  const read = new Set(messageIds);
+  const byEndpoint = new Map();
+  const now = Date.now();
+  for (const [key, receipt] of displayedMail) {
+    if (receipt.expires <= now) {
+      displayedMail.delete(key);
+      continue;
+    }
+    if (receipt.userId !== userId) continue;
+    const affected = [...receipt.pending].filter(id => read.has(id));
+    if (!affected.length) continue;
+    byEndpoint.set(receipt.endpoint, affected);
+    for (const id of affected) receipt.pending.delete(id);
+  }
+  if (byEndpoint.size) await sendPushToUser(userId, { type: 'mailflow_read' }, byEndpoint);
+}
+
 export const pushConfigured = !!(vapidPublicKey && vapidPrivateKey);
 
 if (pushConfigured) {
@@ -25,13 +65,14 @@ if (pushConfigured) {
  * Errors from individual devices never throw — they are logged and skipped so
  * one bad subscription can't block delivery to the rest.
  */
-export async function sendPushToUser(userId, payload) {
+export async function sendPushToUser(userId, payload, readByEndpoint) {
   if (!pushConfigured) return;
 
   const result = await query(
     `SELECT p.id, p.endpoint, p.p256dh, p.auth, u.preferences->'pushPriorities' AS push_priorities
-     FROM push_subscriptions p JOIN users u ON u.id = p.user_id WHERE p.user_id = $1`,
-    [userId]
+     FROM push_subscriptions p JOIN users u ON u.id = p.user_id WHERE p.user_id = $1
+     ${readByEndpoint ? 'AND p.endpoint = ANY($2::text[])' : ''}`,
+    readByEndpoint ? [userId, [...readByEndpoint.keys()]] : [userId]
   );
   if (result.rows.length === 0) return;
 
@@ -60,12 +101,14 @@ export async function sendPushToUser(userId, payload) {
     };
     try {
       const avatar = notificationAvatarUrl(row.id, avatarMessageId);
-      const body = JSON.stringify({ ...notification, ...(avatar ? { avatar } : {}) });
+      const body = JSON.stringify(readByEndpoint
+        ? { ...notification, readMessageIds: readByEndpoint.get(row.endpoint) }
+        : { ...notification, ...(avatar ? { avatar } : {}) });
       await webPush.sendNotification(subscription, body, {
         // TTL: how long (seconds) the push service should retain an undelivered message.
         // 24 hours is reasonable for email notifications — if the device is offline
         // longer than that, the notification is no longer timely.
-        TTL: 86400,
+        TTL: readByEndpoint ? 90 : 86400,
         urgency,
       });
     } catch (err) {

@@ -1,4 +1,5 @@
 import { messageMetadata } from '../services/messageMetadata.js';
+import { sendReadPush } from '../services/pushNotifications.js';
 import { notifyMessageRowsDeleted } from '../services/messageRowsDeleted.js';
 import { STATUS_STALE_MS } from '../services/folderStatus.js';
 import { Router } from 'express';
@@ -1070,6 +1071,10 @@ const WITH_SIBLING_COUNT = `m.*, a.user_id, ${SIBLING_COUNT}`;
 
 function broadcastReadFlags(req, rows, read, optimisticIds = []) {
   if (!rows.length) return;
+  if (read && !/Android|Mobile/i.test(req.get('User-Agent') || '')) {
+    void sendReadPush(req.session.userId, rows.map(row => row.id))
+      .catch(() => console.warn('Read notification delivery failed'));
+  }
   const sender = req.get('X-MailFlow-Read-Client');
   const accounted = new Set(optimisticIds);
   const changedAt = new Date().toISOString();
