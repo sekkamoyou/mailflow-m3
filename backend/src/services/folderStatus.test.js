@@ -12,6 +12,28 @@ describe('independent server observations', () => {
   it('accepts a verified empty folder', () => {
     expect(validFolderStatus({ ...good, messages: 0, unseen: 0 })).toBe(true);
   });
+  it('accepts NAVER INBOX UIDVALIDITY=0 without relaxing other folders or required fields', async () => {
+    const zero = { ...good, uidValidity: 0n };
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (const [host, path, accepted] of [
+      ['imap.naver.com', 'INBOX', true],
+      ['imap.naver.com', 'Sent', false],
+      ['imap.example.invalid', 'INBOX', false],
+    ]) {
+      const enqueueSync = vi.fn(() => true);
+      query.mockReset().mockImplementation(async sql => sql.includes('SELECT f.*') ? { rows: [{ path }] }
+        : sql.includes('nextval') ? { rows: [{ revision: '3', started_at: new Date(0) }] }
+          : { rows: [{ id: 'f' }] });
+      const monitor = new FolderStatusMonitor({
+        withClient: async (_account, fn) => fn({ status: async () => zero, usable: true }),
+        enqueueSync, broadcast: vi.fn(),
+      });
+      const account = { id: 'a', user_id: 'u', imap_host: host };
+      await monitor.refresh(account);
+      expect(enqueueSync.mock.calls).toEqual(accepted ? [[account, path, zero]] : []);
+    }
+    expect(validFolderStatus({ ...zero, unseen: undefined }, true)).toBe(false);
+  });
   it('saves independent counts, a pre-request revision, and exact modseq precision', async () => {
     query.mockResolvedValueOnce({ rows: [{ revision: '13', started_at: new Date(0) }] }).mockResolvedValueOnce({ rows: [{ id: 'f' }] });
     const client = { status: vi.fn().mockResolvedValue(good) };

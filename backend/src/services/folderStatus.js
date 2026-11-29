@@ -22,13 +22,17 @@ export function folderStaleMs(selectableFolders) {
 }
 export const STATUS_QUERY = { messages: true, unseen: true, uidNext: true, uidValidity: true, highestModseq: true };
 
-export function validFolderStatus(s) {
-  // NAVER uses UIDVALIDITY=0 when empty; a non-empty mailbox still requires a real epoch.
+export function isNaverInbox(account, path) {
+  return path === 'INBOX' && account.imap_host?.toLowerCase() === 'imap.naver.com';
+}
+
+export function validFolderStatus(s, allowZeroUidValidity = false) {
+  // NAVER can report UIDVALIDITY=0 even for a non-empty INBOX.
   return !!s && Number.isSafeInteger(s.messages) && s.messages >= 0 &&
     Number.isSafeInteger(s.unseen) && s.unseen >= 0 && s.unseen <= s.messages &&
     Number.isSafeInteger(s.uidNext) && s.uidNext > 0 &&
     (/^(?:[1-9][0-9]*)$/.test(String(s.uidValidity)) ||
-      (s.messages === 0 && String(s.uidValidity) === '0'));
+      ((s.messages === 0 || allowZeroUidValidity) && String(s.uidValidity) === '0'));
 }
 
 export function folderNeedsSync(row, s, now = Date.now()) {
@@ -42,7 +46,7 @@ export function folderNeedsSync(row, s, now = Date.now()) {
   return now - new Date(row.status_synced_at).getTime() >= 15 * 60000;
 }
 
-export async function observeFolder(client, accountId, path) {
+export async function observeFolder(client, accountId, path, allowZeroUidValidity = false) {
   // Allocate before network I/O. A slower old request must never replace a newer sample.
   const { rows: [sample] } = await query("SELECT nextval('folder_status_revision')::text AS revision, clock_timestamp() AS started_at");
   let timer;
@@ -61,7 +65,7 @@ export async function observeFolder(client, accountId, path) {
         reject(new Error('Folder STATUS timed out'));
       }, 10000); }),
     ]);
-    if (!validFolderStatus(status)) throw new Error('Incomplete folder STATUS response');
+    if (!validFolderStatus(status, allowZeroUidValidity)) throw new Error('Incomplete folder STATUS response');
     const { rows } = await query(`
       UPDATE folders SET server_total_count=$3, server_unread_count=$4,
         server_uid_next=$5, server_uid_validity=$6, server_highest_modseq=$7,
@@ -161,7 +165,7 @@ export class FolderStatusMonitor {
       await this.withClient(account, async client => {
         for (const row of rows) {
           try {
-            const status = await observeFolder(client, account.id, row.path);
+            const status = await observeFolder(client, account.id, row.path, isNaverInbox(account, row.path));
             if (!status) continue;
             any = true;
             if (folderNeedsSync(row, status)) changed.push({ row, status });

@@ -105,14 +105,16 @@ describe('planIntegrityFlagScan', () => {
 import { ImapManager, createKeyedSemaphore, clearChangedSinceIgnored, flagScanLowUid, noteChangedSinceScan } from './imapManager.js';
 import { query } from './db.js';
 
-function managerFor({ uids, exists, condstore, storedModseq, localUids, searchUpdate }) {
+function managerFor({ uids, exists, condstore, storedModseq, localUids, searchUpdate, uidValidity = 8n, fetchUids = [] }) {
   const lock = { release: vi.fn() };
   const client = {
-    mailbox: { exists, uidValidity: 8n, uidNext: 20, highestModseq: 999n },
+    mailbox: { exists, uidValidity, uidNext: 20, highestModseq: 999n },
     capabilities: condstore ? new Map([['CONDSTORE', true]]) : new Map(),
     getMailboxLock: async () => lock,
     search: async () => { Object.assign(client.mailbox, searchUpdate); return uids; },
-    fetch: async function* () { /* changedsince: nothing changed */ },
+    fetch: async function* () {
+      for (const uid of fetchUids) yield { uid, flags: new Set(['\\Seen']) };
+    },
   };
   // Clear the call history, not just the implementation: assertions below search every
   // recorded call, and a previous test's checkpoint would otherwise be found first.
@@ -120,7 +122,7 @@ function managerFor({ uids, exists, condstore, storedModseq, localUids, searchUp
   query.mockImplementation(async (sql, params) => {
     if (sql.includes('status_synced_modseq FROM folders')) return { rows: [{ status_synced_modseq: storedModseq }] };
     if (sql.startsWith('DELETE FROM messages')) {
-      return { rows: params[2].map(uid => ({ thread_key: String(uid) })), rowCount: params[2].length };
+      return { rows: params[2].map(uid => ({ uid, thread_key: String(uid), message_id: `fixture-${uid}` })), rowCount: params[2].length };
     }
     if (sql.includes('FROM messages')) return { rows: localUids.map(uid => ({ uid: String(uid), synced_at: null })) };
     if (sql.includes('unfetchable_uids')) return { rows: [] };
@@ -195,6 +197,30 @@ describe('NAVER INBOX deletion found by the existing status pass', () => {
     const mgr = run({ uids: [] });
     await expect(mgr._refreshObservedFolder(acct, 'INBOX', observed)).rejects.toThrow('membership changed');
     expect(deletes()).toHaveLength(0);
+  });
+
+  it('uses complete FETCH and SEARCH at epoch zero, including old UIDs past the current UIDNEXT', async () => {
+    const mgr = run({ uidValidity: 0n, condstore: false, fetchUids: [1], localUids: [1, 21] });
+    await mgr._refreshObservedFolder(acct, 'INBOX', { ...observed, uidValidity: 0n });
+    expect(deletes()[0][1]).toEqual([acct.id, 'INBOX', [21], expect.any(Date), '0']);
+    expect(mgr._wasRemovedFromNaverInbox(acct.id, 21, 'fixture-21')).toBe(true);
+    expect(mgr._wasRemovedFromNaverInbox(acct.id, 21, 'new-identity')).toBe(false);
+    expect(mgr._wasRemovedFromNaverInbox('other', 21, 'fixture-21')).toBe(false);
+  });
+
+  it('keeps the cache if the zero-epoch pass skipped FETCH or the selected mailbox differs', async () => {
+    await run({ uidValidity: 0n })._refreshObservedFolder(acct, 'INBOX', { ...observed, uidValidity: 0n });
+    expect(deletes()).toHaveLength(0);
+    const changed = run({ uidValidity: 0n, condstore: false, fetchUids: [1], searchUpdate: { uidNext: 21 } });
+    await changed._refreshObservedFolder(acct, 'INBOX', { ...observed, uidValidity: 0n });
+    expect(deletes()).toHaveLength(0);
+  });
+
+  it('releases the old identity only when the same UID is corroborated as present again', async () => {
+    const mgr = run({ uidValidity: 0n, condstore: false, fetchUids: [1], localUids: [1] });
+    mgr._rememberNaverInboxRemovals(acct.id, [{ uid: 1, message_id: 'restored' }]);
+    await mgr._refreshObservedFolder(acct, 'INBOX', { ...observed, uidValidity: 0n });
+    expect(mgr._wasRemovedFromNaverInbox(acct.id, 1, 'restored')).toBe(false);
   });
 });
 

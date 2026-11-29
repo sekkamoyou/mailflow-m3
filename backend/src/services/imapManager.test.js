@@ -6572,6 +6572,20 @@ describe('reconcileDeletes — SEARCH result vs mailbox.exists (#472)', () => {
     expect(del[0][1][2]).toEqual([15]);
   });
 
+  it('remembers committed NAVER INBOX removals for the next regular sync', async () => {
+    const { mgr, account } = arrange({ exists: 1, searchResult: [41], dbUids: [41, 42] });
+    clearInterval(mgr._folderStatusTimer);
+    account.imap_host = 'imap.naver.com';
+    const originalQuery = query.getMockImplementation();
+    query.mockImplementation(async (sql, params) => sql.includes('DELETE FROM messages')
+      ? { rowCount: 1, rows: [{ uid: '42', message_id: 'removed-copy', thread_key: 'thread-1' }] }
+      : originalQuery(sql, params));
+    await mgr.reconcileDeletes(account);
+    expect(mgr._wasRemovedFromNaverInbox(account.id, 42, 'removed-copy')).toBe(true);
+    expect(mgr._wasRemovedFromNaverInbox(account.id, 42, 'new-copy')).toBe(false);
+    expect(mgr._wasRemovedFromNaverInbox(account.id, 41, 'removed-copy')).toBe(false);
+  });
+
   it('still empties a folder the server itself reports as empty', async () => {
     // exists === 0 and an empty SEARCH agree, so every cached row really is gone. This is
     // why a blanket "never delete all rows of a folder" backstop would be wrong.

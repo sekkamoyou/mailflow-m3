@@ -1,5 +1,5 @@
 import { notifyMessageRowsDeleted } from './messageRowsDeleted.js';
-import { FolderStatusMonitor, checkpointFolderStatus } from './folderStatus.js';
+import { FolderStatusMonitor, checkpointFolderStatus, isNaverInbox } from './folderStatus.js';
 import { extractImapError } from './imapError.js';
 import { recordUnfetchable, suppressedUids, clearUnfetchable, hasRealGap } from './unfetchableUids.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -1601,14 +1601,15 @@ async function purgeFolderMessageRows(account, folder) {
 // Delete the rows identified by reconcileDeletes' IMAP snapshot and report their thread keys to
 // plugins. RETURNING makes the hook reflect only rows that survived the cutoff re-check, not every
 // candidate from the earlier SELECT.
-async function deleteReconciledMessageRows(account, folder, orphanUids, reconcileStartedAt) {
+async function deleteReconciledMessageRows(account, folder, orphanUids, reconcileStartedAt, onRemoved) {
   const deleted = await query(
     `DELETE FROM messages
      WHERE account_id = $1 AND folder = $2 AND uid = ANY($3::bigint[])
        AND (synced_at IS NULL OR synced_at < $4)
-     RETURNING thread_key`,
+     RETURNING thread_key, uid, message_id`,
     [account.id, folder, orphanUids, reconcileStartedAt]
   );
+  onRemoved?.(deleted.rows);
   try {
     await recountFolderRows(account.id, folder);
   } finally {
@@ -4525,6 +4526,20 @@ export class ImapManager {
       until: Date.now() + Math.min(15 * 60000, 60000 * 2 ** Math.min(failures - 1, 4)) });
   }
 
+  _rememberNaverInboxRemovals(accountId, rows) {
+    if (!rows.length) return;
+    this._naverInboxRemovals ??= new Map();
+    const removed = this._naverInboxRemovals.get(accountId) ?? new Map();
+    for (const row of rows) removed.set(Number(row.uid), row.message_id ?? null);
+    // shortcut: keep the most recent 4096 removals per account; revisit if larger batches recur.
+    while (removed.size > 4096) removed.delete(removed.keys().next().value);
+    this._naverInboxRemovals.set(accountId, removed);
+  }
+
+  _wasRemovedFromNaverInbox(accountId, uid, messageId) {
+    return this._naverInboxRemovals?.get(accountId)?.get(Number(uid)) === (messageId ?? null);
+  }
+
   async _refreshObservedFolder(account, path, observed) {
     let complete = false;
     let missing = false;
@@ -4657,8 +4672,9 @@ export class ImapManager {
             client.mailbox?.exists === observed.messages &&
             Number(client.mailbox?.uidNext) === observed.uidNext &&
             String(client.mailbox?.uidValidity) === String(observed.uidValidity);
-          const naverInbox = !fetched && path === 'INBOX' &&
-            account.imap_host?.toLowerCase() === 'imap.naver.com' && matchesNaverInboxStatus();
+          const naverInbox = isNaverInbox(account, path);
+          const naverZeroEpoch = naverInbox && String(observed.uidValidity) === '0';
+          const matchedNaverStatus = naverInbox && matchesNaverInboxStatus();
 
           const uids = await client.search({ all: true }, { uid: true });
           if (!Array.isArray(uids)) throw new Error('Incomplete folder UID snapshot');
@@ -4719,33 +4735,41 @@ export class ImapManager {
           missing = hasRealGap(server, local, suppressed);
           // For NAVER, prune only a pure surplus: every current server UID is
           // already cached, and STATUS and SELECT still agree across SEARCH.
-          const confirmedNaverSurplus = naverInbox && matchesNaverInboxStatus() &&
+          const stableNaverStatus = matchedNaverStatus && matchesNaverInboxStatus();
+          const confirmedNaverSurplus = !fetched && !naverZeroEpoch && stableNaverStatus &&
             server.size === uids.length && server.size === observed.messages &&
             rows.filter(r => !r.is_deleted).length > observed.messages &&
             uids.every(uid => Number.isSafeInteger(uid) && uid > 0 && uid < observed.uidNext && local.has(uid));
-          const gone = fetched || confirmedNaverSurplus
+          const verifiedFetch = fetched && (!naverZeroEpoch || stableNaverStatus);
+          const gone = verifiedFetch || confirmedNaverSurplus
             ? rows.filter(r => {
               const uid = Number(r.uid);
               return !server.has(uid) && (!r.synced_at || new Date(r.synced_at) < cutoff) &&
                 !this._isMoveUidGuarded(account.id, path, uid) &&
-                (fetched || (!r.is_deleted && uid > 0 && uid < observed.uidNext));
+                (verifiedFetch || (!r.is_deleted && uid > 0 && uid < observed.uidNext));
             }).map(r => Number(r.uid))
             : [];
           if (expired) throw new Error('Folder integrity sync expired');
           let removed = 0;
           if (gone.length) {
-            const deleted = await query('DELETE FROM messages WHERE account_id=$1 AND folder=$2 AND uid=ANY($3::bigint[]) AND (synced_at IS NULL OR synced_at < $4) AND EXISTS (SELECT 1 FROM folders WHERE account_id=$1 AND path=$2 AND uid_validity=$5) RETURNING thread_key', [account.id, path, gone, cutoff, String(observed.uidValidity)]);
+            const deleted = await query('DELETE FROM messages WHERE account_id=$1 AND folder=$2 AND uid=ANY($3::bigint[]) AND (synced_at IS NULL OR synced_at < $4) AND EXISTS (SELECT 1 FROM folders WHERE account_id=$1 AND path=$2 AND uid_validity=$5) RETURNING thread_key, uid, message_id', [account.id, path, gone, cutoff, String(observed.uidValidity)]);
             removed = deleted.rowCount ?? deleted.rows.length;
+            if (naverInbox) this._rememberNaverInboxRemovals(account.id, deleted.rows);
             try {
               await recountFolderRows(account.id, path);
             } finally {
               notifyMessageRowsDeleted(account, deleted.rows, path);
             }
           }
+          if (stableNaverStatus && verifiedFetch) {
+            // A fresh, corroborated observation can restore a message previously absent.
+            const goneUids = this._naverInboxRemovals?.get(account.id);
+            if (goneUids) for (const uid of goneUids.keys()) if (server.has(uid)) goneUids.delete(uid);
+          }
           if (changed || removed) {
             // The NAVER deletion used the latest STATUS. Refresh the list without
             // scheduling another IMAP count check for a verified cache-only change.
-            const type = changed || fetched ? 'flags_synced' : 'sync_complete';
+            const type = changed || (!naverInbox && fetched) ? 'flags_synced' : 'sync_complete';
             this.broadcast({ type, accountId: account.id }, account.user_id);
             await emitSectionsChanged(this.pluginFacade, account, changed + removed);
           }
@@ -5012,6 +5036,7 @@ export class ImapManager {
         let newMessages = [];
         let insertedCount = 0;
         let broadcastedNewMessages = false;
+        const rejectedNaverUids = isNaverInbox(account, folder) ? new Set() : null;
 
         // Inbox-ingest facts core hands to plugins after this batch (via the `inboxIngest` hook):
         //   • newInboxIds — the id of every row this sync newly inserts into INBOX, read or unread.
@@ -5073,6 +5098,10 @@ export class ImapManager {
               } catch { /* non-fatal — leave category NULL */ }
             }
 
+            if (rejectedNaverUids && this._wasRemovedFromNaverInbox(account.id, parsed.uid, msgId)) {
+              rejectedNaverUids.add(parsed.uid);
+              return;
+            }
             const result = await query(`
               INSERT INTO messages (
                 account_id, uid, folder, message_id, subject,
@@ -5358,7 +5387,7 @@ export class ImapManager {
                 [account.id, folder, seen.map(s => s.uid)]
               );
               const cachedUids = new Set(cachedRows.map(r => Number(r.uid)));
-              const missing = seen.filter(s => !cachedUids.has(s.uid)).map(s => s.uid);
+              const missing = seen.filter(s => !cachedUids.has(s.uid) && !rejectedNaverUids?.has(s.uid)).map(s => s.uid);
               if (missing.length > 0) {
                 for await (const msg of client.fetch(missing.join(','), fetchQuery, { uid: true })) {
                   await processMsg(msg);
@@ -5807,6 +5836,7 @@ export class ImapManager {
                   } catch { /* non-fatal */ }
                 }
 
+                if (isNaverInbox(account, folder) && this._wasRemovedFromNaverInbox(account.id, parsed.uid, bfMsgId)) continue;
                 const bfInsert = await query(`
                   INSERT INTO messages (
                     account_id, uid, folder, message_id, subject,
@@ -8717,8 +8747,10 @@ export class ImapManager {
       console.log(`Reconcile: removing ${orphanUids.length} server-deleted message(s) from ${logAccount(account)}/${folder}`);
       // Re-assert the cutoff in the DELETE: a row updated to a fresh synced_at between
       // the SELECT above and here (e.g. a concurrent bulk-move reinsert) is spared.
-      const deletedHere = await deleteReconciledMessageRows(account, folder, orphanUids, reconcileStartedAt);
-      deletedCount += deletedHere;
+      const remember = isNaverInbox(account, folder)
+        ? rows => this._rememberNaverInboxRemovals(account.id, rows)
+        : undefined;
+      deletedCount += await deleteReconciledMessageRows(account, folder, orphanUids, reconcileStartedAt, remember);
     }
 
     if (deletedCount > 0) {
