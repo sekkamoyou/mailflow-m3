@@ -21,7 +21,7 @@ describe('aiClassifyMessage provider adapter integration', () => {
         .resolves.toBe(category);
       expect(completeText).toHaveBeenCalledWith([
         { role: 'user', content: expect.stringContaining('Subject: Subject') },
-      ], { maxTokens: 1024 });
+      ], { maxTokens: 1024, purpose: 'categorize' });
       expect(query).not.toHaveBeenCalled();
     },
   );

@@ -324,7 +324,7 @@ describe('authenticated AI status and streaming', () => {
   it('preserves the Chat Completions SSE contract for normalized provider deltas', async () => {
     mocks.streamChat.mockImplementation(() => deltas('Hel', 'lo'));
     const messages = [{ role: 'system', content: 'Be brief' }, { role: 'user', content: 'Hi' }];
-    const response = await chat({ messages });
+    const response = await chat({ messages, purpose: undefined });
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toMatch(/text\/event-stream/);
     expect(await response.text()).toBe(
@@ -445,7 +445,7 @@ describe('per-user AI access and feature gates', () => {
 
   it.each([
     [{ messages: hi, purpose: null }],
-    [{ messages: hi, purpose: 'translate' }],
+    [{ messages: hi, purpose: 'categorize' }],
     [{ messages: hi, purpose: 'constructor' }],
     [{ messages: hi, purpose: ['compose'] }],
     [{ messages: hi, purpose: ['reply'] }],
@@ -458,12 +458,31 @@ describe('per-user AI access and feature gates', () => {
 
   it.each([MEMBER, ADMIN])('refuses chat for %s when their AI access is off', async (user) => {
     aiDisabledUsers.add(user);
-    for (const purpose of ['compose', 'summarize', 'reply']) {
+    for (const purpose of ['compose', 'summarize', 'reply', 'translate', 'action']) {
       const response = await chat({ messages: hi, purpose }, { user });
       expect(response.status).toBe(403);
       expect(await response.json()).toMatchObject({ code: 'ai_user_disabled', error: expect.stringMatching(/not enabled for your account/) });
     }
     expect(mocks.streamChat).not.toHaveBeenCalled();
+  });
+
+  it('forwards the allowed purpose and only accepts a segment count for body translation', async () => {
+    for (const [purpose, bodyTranslationSegmentCount, expected] of [
+      ['translate', 2, 2],
+      ['translate', undefined, undefined],
+      ['translate', 4001, undefined],
+      ['summarize', 2, undefined],
+      ['action', 2, undefined],
+      ['compose', 2, undefined],
+      ['reply', 2, undefined],
+    ]) {
+      expect((await chat({ messages: hi, purpose, bodyTranslationSegmentCount, model: 'client-model', reasoningEffort: 'high' })).status).toBe(200);
+      const options = mocks.streamChat.mock.lastCall[1];
+      expect(options.purpose).toBe(purpose);
+      expect(options.bodyTranslationSegmentCount).toBe(expected);
+      expect(options).not.toHaveProperty('model');
+      expect(options).not.toHaveProperty('reasoningEffort');
+    }
   });
 
   it('enforces the writing assistant and summaries switches separately', async () => {
@@ -476,9 +495,11 @@ describe('per-user AI access and feature gates', () => {
 
     mocks.streamChat.mockClear();
     mocks.getAiStatus.mockResolvedValue({ enabled: true, provider: 'api-key', features: { compose: true, summarize: false } });
-    const summarize = await chat({ messages: hi, purpose: 'summarize' });
-    expect(summarize.status).toBe(403);
-    expect(await summarize.json()).toMatchObject({ code: 'ai_feature_disabled', feature: 'summarize', error: expect.stringMatching(/summaries/) });
+    for (const purpose of ['summarize', 'translate', 'action']) {
+      const response = await chat({ messages: hi, purpose });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ code: 'ai_feature_disabled', feature: 'summarize', error: expect.stringMatching(/summaries/) });
+    }
     expect(mocks.streamChat).not.toHaveBeenCalled();
     expect((await chat({ messages: hi, purpose: 'compose' })).status).toBe(200);
   });

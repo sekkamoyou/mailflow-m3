@@ -117,11 +117,11 @@ test('an over-limit body is cut, disclosed, and the flag survives a reload', asy
 
 // #644: the server checks each request against the admin's switch for its feature. Summaries and
 // custom actions both fall under summaries, as the reading pane gates them today.
-test('Summarize and custom actions ask for the summarize feature', async () => {
+test('Summarize and custom actions declare distinct purposes', async () => {
   purposes.length = 0;
   await runWith('m4', { text: 'Hello' }, BUILTIN_SUMMARIZE);
   await runWith('m5', { text: 'Hello' }, { id: 'y', label: 'Translate', prompt: 'Translate it.' });
-  assert.deepEqual(purposes, ['summarize', 'summarize']);
+  assert.deepEqual(purposes, ['summarize', 'action']);
 });
 
 test('a refusal says which switch is off: the user\'s, or summaries for everyone', async () => {

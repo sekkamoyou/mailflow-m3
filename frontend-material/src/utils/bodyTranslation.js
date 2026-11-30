@@ -137,7 +137,7 @@ export async function translateBodySegments(segments, target, chat, showPart) {
       showPart(start + index, translated);
     };
     const receive = showPart ? streamTranslations(sources, show) : undefined;
-    const batch = readTranslations(await chat(messages, receive), sources);
+    const batch = readTranslations(await chat(messages, receive, sources.length), sources);
     if (showPart) for (let i = shown; i < batch.length; i++) show(i, batch[i]);
     result.push(...batch);
     start += sources.length;

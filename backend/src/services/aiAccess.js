@@ -13,6 +13,8 @@ export const AI_FEATURES = ['compose', 'summarize'];
 export const AI_PURPOSES = Object.freeze({
   compose: ['compose'],
   summarize: ['summarize'],
+  translate: ['summarize'],
+  action: ['summarize'],
   reply: ['compose', 'summarize'],
 });
 

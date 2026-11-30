@@ -4,6 +4,15 @@ export const AI_CONNECTION_METHOD_API = 'api';
 export const AI_CONNECTION_METHOD_ACCOUNT = 'account';
 export const DEFAULT_CODEX_MODEL = 'gpt-5.6-luna';
 export const OPENAI_MODELS_URL = 'https://developers.openai.com/api/docs/models';
+export const AI_TASK_MODEL_OPTIONS = [
+  { value: 'translate', labelKey: 'admin.ai.taskTranslate' },
+  { value: 'summarize', labelKey: 'admin.ai.featureSummarize' },
+  { value: 'reply', labelKey: 'admin.ai.taskReply' },
+  { value: 'compose', labelKey: 'admin.ai.featureCompose' },
+  { value: 'action', labelKey: 'admin.tabs.aiActions' },
+  { value: 'categorize', labelKey: 'admin.ai.taskCategorize' },
+];
+export const AI_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 
 export const AI_CONNECTION_METHOD_OPTIONS = [
   { value: AI_CONNECTION_METHOD_API, labelKey: 'admin.ai.connectionMethodApi' },
@@ -22,6 +31,17 @@ function cleanString(value) {
 
 function cleanBaseUrl(value) {
   return cleanString(value).replace(/\/+$/, '');
+}
+
+function normalizeTaskModels(raw) {
+  const taskModels = {};
+  for (const { value } of AI_TASK_MODEL_OPTIONS) {
+    const model = cleanString(raw?.[value]?.model);
+    const effort = cleanString(raw?.[value]?.reasoningEffort);
+    const reasoningEffort = AI_REASONING_EFFORTS.includes(effort) ? effort : '';
+    if (model || reasoningEffort) taskModels[value] = { model, reasoningEffort };
+  }
+  return taskModels;
 }
 
 export function normalizeAiForm(raw = {}) {
@@ -58,6 +78,7 @@ export function normalizeAiForm(raw = {}) {
       baseUrl: cleanBaseUrl(apiKeyConfig.baseUrl),
       apiKey: typeof apiKeyConfig.apiKey === 'string' ? apiKeyConfig.apiKey : '',
       model: cleanString(apiKeyConfig.model),
+      ...(apiKeyConfig.taskModels === undefined ? {} : { taskModels: normalizeTaskModels(apiKeyConfig.taskModels) }),
     },
     chatgptConfig: {
       model: cleanString(chatgptConfig.model) || DEFAULT_CODEX_MODEL,

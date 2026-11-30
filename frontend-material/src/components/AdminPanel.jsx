@@ -27,6 +27,8 @@ import {
   AI_CONNECTION_METHOD_OPTIONS,
   AI_PROVIDER_API_KEY,
   AI_PROVIDER_CHATGPT,
+  AI_REASONING_EFFORTS,
+  AI_TASK_MODEL_OPTIONS,
   OPENAI_MODELS_URL,
   buildAiSavePayload,
   createCodexDevicePoller,
@@ -3728,6 +3730,17 @@ function AISection() {
     </Field>
   );
 
+  const updateTaskModel = (task, key, value) => setForm(f => ({
+    ...f,
+    apiKeyConfig: {
+      ...f.apiKeyConfig,
+      taskModels: {
+        ...f.apiKeyConfig.taskModels,
+        [task]: { ...f.apiKeyConfig.taskModels?.[task], [key]: value },
+      },
+    },
+  }));
+
   // A switch inside its label, so the text toggles it too and a screen reader reads its state.
   const toggle = (label, checked, onChange) => (
     <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', marginBottom: 10 }}>
@@ -3831,6 +3844,31 @@ function AISection() {
             {field(t('admin.ai.baseUrl'), form.apiKeyConfig.baseUrl, value => setForm(f => ({ ...f, apiKeyConfig: { ...f.apiKeyConfig, baseUrl: value } })), 'text', t('admin.ai.baseUrlPh'))}
             {field(t('admin.ai.apiKey'), form.apiKeyConfig.apiKey, value => setForm(f => ({ ...f, apiKeyConfig: { ...f.apiKeyConfig, apiKey: value } })), 'password', t('admin.ai.apiKeyPh'))}
             {field(t('admin.ai.model'), form.apiKeyConfig.model, value => setForm(f => ({ ...f, apiKeyConfig: { ...f.apiKeyConfig, model: value } })), 'text', t('admin.ai.modelPh'))}
+            <details style={{ marginBottom: 14 }}>
+              <summary style={{ cursor: 'pointer', color: 'var(--text-primary)' }}>{t('admin.ai.taskModels')}</summary>
+              <p className="md-supporting-text">{t('admin.ai.taskModelsHelp')}</p>
+              {AI_TASK_MODEL_OPTIONS.map(({ value: task, labelKey }) => {
+                const entry = form.apiKeyConfig.taskModels?.[task];
+                const label = t(labelKey);
+                const effortLabel = t('admin.ai.reasoningEffort');
+                return (
+                  <div key={task} style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'minmax(0, 2fr) minmax(0, 1fr)', columnGap: 12 }}>
+                    {field(label, entry?.model || '', value => updateTaskModel(task, 'model', value), 'text', form.apiKeyConfig.model)}
+                    <Field label={effortLabel}>
+                      <MaterialSelect
+                        aria-label={`${label} · ${effortLabel}`}
+                        value={entry?.reasoningEffort || ''}
+                        style={{ width: '100%' }}
+                        onChange={e => updateTaskModel(task, 'reasoningEffort', e.target.value)}
+                      >
+                        <option value="">{t('admin.ai.providerDefault')}</option>
+                        {AI_REASONING_EFFORTS.map(effort => <option key={effort} value={effort}>{effort}</option>)}
+                      </MaterialSelect>
+                    </Field>
+                  </div>
+                );
+              })}
+            </details>
             {config?.provider === AI_PROVIDER_API_KEY && (
               <MaterialButton variant="outlined" type="button" onClick={handleTest} disabled={testing} style={{ fontSize: 'var(--md-sys-typescale-body-small-size)', padding: '6px 12px', marginBottom: 14, background: 'var(--bg-secondary)', border: '1px solid var(--border)', borderRadius: 'var(--md-sys-shape-corner-small)', color: 'var(--text-primary)', cursor: testing ? 'default' : 'pointer', opacity: testing ? 0.6 : 1 }}>
                 {testing ? t('admin.ai.testing') : t('admin.ai.test')}

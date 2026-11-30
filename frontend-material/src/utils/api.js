@@ -61,14 +61,13 @@ async function request(method, path, body, extraHeaders, keepalive = false) {
   return res.json();
 }
 
-// purpose is 'compose' (writing assistant), 'summarize' (summaries and AI actions) or 'reply'
-// (Reply with AI, which needs both): the server checks it against the admin's switches (#644).
-export async function streamAiChat(messages, { purpose, signal, onDelta } = {}) {
+// The server uses purpose to choose the configured model and enforce the admin's feature switches.
+export async function streamAiChat(messages, { purpose, signal, onDelta, bodyTranslationSegmentCount } = {}) {
   const response = await fetch(`${BASE}/ai/chat`, {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json', [CSRF_HEADER]: CSRF_VALUE },
-    body: JSON.stringify({ messages, purpose }),
+    body: JSON.stringify({ messages, purpose, bodyTranslationSegmentCount }),
     signal,
   });
   if (!response.ok) {

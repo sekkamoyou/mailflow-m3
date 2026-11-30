@@ -702,7 +702,7 @@ describe('conversation actions', () => {
     assert.doesNotMatch(messages[0].content, /body of m1/);
     assert.match(messages[1].content, /body of m1/);
     assert.doesNotMatch(messages[2].content, /body of m1/);
-    assert.equal(purpose, 'summarize', 'under the summaries switch (#644)');
+    assert.equal(purpose, 'translate', 'body translation selects its own AI model');
     assert.match(card('m1').textContent, /Short summary\./, 'the result is pinned on this message');
     assert.doesNotMatch(card('m3').textContent, /Short summary/, 'and only on this message');
   });

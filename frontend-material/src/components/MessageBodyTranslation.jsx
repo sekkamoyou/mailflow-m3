@@ -120,8 +120,8 @@ export function useMessageBodyTranslation({ active, aiStatus, messageId, body, r
     };
     try {
       const target = new Intl.DisplayNames(['en'], { type: 'language' }).of(language);
-      const segments = await translateBodySegments(remote.prepared.segments, target, (messages, onDelta) =>
-        api.ai.chat(messages, { purpose: 'summarize', signal: controller.signal, onDelta }), showPart
+      const segments = await translateBodySegments(remote.prepared.segments, target, (messages, onDelta, bodyTranslationSegmentCount) =>
+        api.ai.chat(messages, { purpose: 'translate', bodyTranslationSegmentCount, signal: controller.signal, onDelta }), showPart
       );
       if (frame !== null) { cancelAnimationFrame(frame); frame = null; }
       if (!controller.signal.aborted) await save({ segments });

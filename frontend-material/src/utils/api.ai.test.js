@@ -77,6 +77,21 @@ describe('ChatGPT authorization API', () => {
     assert.deepEqual(updates, ['Partial']);
   });
 
+  it('forwards the body translation hint only from callers that set it', async () => {
+    const requests = [];
+    globalThis.fetch = async (_url, init) => {
+      requests.push(JSON.parse(init.body));
+      return new Response('data: [DONE]\n\n');
+    };
+    const messages = [{ role: 'user', content: 'Synthetic mail' }];
+    await streamAiChat(messages, { purpose: 'translate', bodyTranslationSegmentCount: 2 });
+    await streamAiChat(messages, { purpose: 'summarize' });
+    assert.deepEqual(requests, [
+      { messages, purpose: 'translate', bodyTranslationSegmentCount: 2 },
+      { messages, purpose: 'summarize' },
+    ]);
+  });
+
   // #644: the server checks the purpose against the admin's feature switches.
   it('sends the purpose with the messages, and keeps a refusal\'s status and code', async () => {
     let body;

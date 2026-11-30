@@ -797,7 +797,8 @@ describe('message body rendering', () => {
       await React.act(async () => button().click());
       assert.equal(button().disabled, true);
       assert.equal(frame.getAttribute('srcdoc'), original);
-      assert.equal(requests[0].options.purpose, 'summarize');
+      assert.equal(requests[0].options.purpose, 'translate');
+      assert.equal(requests[0].options.bodyTranslationSegmentCount, 1);
       assert.match(requests[0].messages[0].content, /untrusted email text/);
       assert.match(requests[0].messages[1].content, /\["Hello from HTML"\]/);
       assert.match(requests[0].messages[2].content, /Translate this email into English/);

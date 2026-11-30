@@ -145,7 +145,7 @@ ${snippet ? `Preview: ${snippet.slice(0, 300)}` : ''}
 Category:`;
 
   try {
-    const response = await completeText([{ role: 'user', content: prompt }], { maxTokens: 1024 });
+    const response = await completeText([{ role: 'user', content: prompt }], { maxTokens: 1024, purpose: 'categorize' });
     if (typeof response !== 'string') return null;
     const category = response.toLowerCase().trim();
     return ['primary', 'newsletter', 'promotion', 'automated', 'social'].includes(category)

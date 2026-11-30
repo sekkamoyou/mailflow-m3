@@ -119,14 +119,14 @@ describe('summarizeMessage', () => {
     expect(line).toBe('waiting on their reply');
     expect(completeText).toHaveBeenCalledWith(
       [{ role: 'user', content: expect.stringContaining('Subject: S') }],
-      { maxTokens: 120 }
+      { maxTokens: 120, purpose: 'summarize' }
     );
   });
 
   it('passes a custom maxLen through to the token budget', async () => {
     completeText.mockResolvedValue('short line');
     await summarizeMessage({ userId: 'u1', subject: 'S', content: 'b', maxLen: 60 });
-    expect(completeText).toHaveBeenCalledWith(expect.anything(), { maxTokens: 60 });
+    expect(completeText).toHaveBeenCalledWith(expect.anything(), { maxTokens: 60, purpose: 'summarize' });
   });
 
   it('returns null (never throws) when the provider errors', async () => {

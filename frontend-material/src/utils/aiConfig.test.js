@@ -123,6 +123,25 @@ function pollerFixture(overrides = {}) {
 }
 
 describe('normalizeAiForm', () => {
+  it('round-trips task model overrides and preserves explicit clearing', () => {
+    const form = normalizeAiForm({
+      provider: 'api-key',
+      apiKeyConfig: {
+        baseUrl: 'https://api.example/v1',
+        model: 'default',
+        taskModels: {
+          translate: { model: ' glm-5.3-flash ', reasoningEffort: 'low' },
+          compose: { model: '', reasoningEffort: '' },
+        },
+      },
+    });
+    assert.deepEqual(buildAiSavePayload(form).apiKeyConfig.taskModels, {
+      translate: { model: 'glm-5.3-flash', reasoningEffort: 'low' },
+    });
+    form.apiKeyConfig.taskModels.translate = { model: '', reasoningEffort: '' };
+    assert.deepEqual(buildAiSavePayload(form).apiKeyConfig.taskModels, {});
+  });
+
   it('requires a new configuration to choose a connection method first', () => {
     assert.deepEqual(normalizeAiForm(), {
       enabled: true,

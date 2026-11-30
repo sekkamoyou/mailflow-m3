@@ -121,6 +121,30 @@ describe('normalizeAiConfig', () => {
   });
 });
 
+describe('Per-feature API models', () => {
+  const API = { baseUrl: 'https://api.example/v1', model: 'default-model' };
+  const override = { translate: { model: 'glm-5.3-flash', reasoningEffort: 'low' } };
+
+  it('preserves task models for older saves and supports clearing them explicitly', async () => {
+    const { provider, settings } = factory();
+    const save = (apiKeyConfig) => provider.saveAiConfig({ provider: AI_PROVIDER_API_KEY, apiKeyConfig });
+    await save({ ...API, taskModels: { translate: { model: ' glm-5.3-flash ', reasoningEffort: 'low' } } });
+    expect(settings.read().apiKeyConfig.taskModels).toEqual(override);
+    expect((await save(API)).apiKeyConfig.taskModels).toEqual(override);
+    expect((await provider.getAdminAiConfig()).apiKeyConfig.taskModels).toEqual(override);
+    expect((await save({ ...API, taskModels: {} })).apiKeyConfig).not.toHaveProperty('taskModels');
+    expect(settings.read().apiKeyConfig).not.toHaveProperty('taskModels');
+  });
+
+  it.each([null, [], { unknown: { model: 'm' } }, { translate: { model: [] } },
+    { action: { reasoningEffort: 'unsupported' } }])('refuses invalid task settings %#', async (taskModels) => {
+    const { provider, settings } = factory();
+    await expect(provider.saveAiConfig({ provider: AI_PROVIDER_API_KEY, apiKeyConfig: { ...API, taskModels } }))
+      .rejects.toMatchObject({ status: 400 });
+    expect(settings.read()).toBeNull();
+  });
+});
+
 // #644: "Allow AI for new users" has its own setting, so neither an older admin tab's save nor
 // removing the AI configuration turns it back on.
 describe('Allow AI for new users', () => {
@@ -312,6 +336,67 @@ describe('API-key provider regression', () => {
       expect(headers[0]['x-opencode-session']).not.toContain(value);
     }
   });
+
+  it('routes each feature through the stored API model and effort, with the default as fallback', async () => {
+    const messages = [{ role: 'user', content: 'Synthetic mail' }];
+    const fetchFn = vi.fn(async (_url, { body }) =>
+      JSON.parse(body).stream
+        ? sseResponse([completionEvent('ok'), 'data: [DONE]\n\n'])
+        : jsonResponse({ choices: [{ message: { content: 'ok' } }] }));
+    const { provider } = factory({ initial: {
+      provider: AI_PROVIDER_API_KEY,
+      apiKeyConfig: {
+        baseUrl: 'https://opencode.ai/inference/go/openai/v1',
+        apiKey: 'encrypted:api-secret',
+        model: 'mimo-v2.6-flash',
+        taskModels: {
+          translate: { model: 'glm-5.3-flash', reasoningEffort: 'low' },
+          summarize: { model: 'summary-model' },
+          reply: { model: 'reply-model', reasoningEffort: 'medium' },
+          action: { reasoningEffort: 'none' },
+          categorize: { model: 'category-model', reasoningEffort: 'low' },
+        },
+      },
+    }, fetchFn });
+    for (const purpose of ['translate', 'summarize', 'reply', 'action', 'compose', undefined]) {
+      await expect(collect(provider.streamChat(messages, { purpose, bodyTranslationSegmentCount: 2 })))
+        .resolves.toEqual(['ok']);
+    }
+    await expect(provider.completeText(messages, { purpose: 'categorize' })).resolves.toBe('ok');
+    await expect(provider.completeText(messages, { purpose: 'summarize' })).resolves.toBe('ok');
+    const bodies = fetchFn.mock.calls.map(([, init]) => JSON.parse(init.body));
+    expect(bodies.map(({ model, reasoning_effort, stream }) => [model, reasoning_effort, stream])).toEqual([
+      ['glm-5.3-flash', 'low', true],
+      ['summary-model', undefined, true],
+      ['reply-model', 'medium', true],
+      ['mimo-v2.6-flash', 'none', true],
+      ['mimo-v2.6-flash', undefined, true],
+      ['mimo-v2.6-flash', undefined, true],
+      ['category-model', 'low', false],
+      ['summary-model', undefined, false],
+    ]);
+    expect(bodies[0].response_format).toEqual({
+      type: 'json_schema',
+      json_schema: {
+        name: 'body_translation',
+        strict: true,
+        schema: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 2 },
+      },
+    });
+    expect(bodies.slice(1).every(x => !Object.hasOwn(x, 'response_format'))).toBe(true);
+  });
+
+  it.each(['https://opencode.ai/inference/go/openai/v1', 'https://other.example/v1'])(
+    'leaves default body translation requests unchanged for %s',
+    async (baseUrl) => {
+      const fetchFn = vi.fn(async () => sseResponse([completionEvent('ok'), 'data: [DONE]\n\n']));
+      const { provider } = factory({ initial: { ...legacy, baseUrl, model: 'mimo-v2.6-flash' }, fetchFn });
+      const messages = [{ role: 'user', content: 'Synthetic mail' }];
+      await expect(collect(provider.streamChat(messages, { purpose: 'translate', bodyTranslationSegmentCount: 2 })))
+        .resolves.toEqual(['ok']);
+      expect(JSON.parse(fetchFn.mock.calls[0][1].body)).toEqual({ model: 'mimo-v2.6-flash', messages, stream: true });
+    },
+  );
 
   it('sends the same OpenCode Go session in streaming and non-streaming requests', async () => {
     const fetchFn = vi.fn()

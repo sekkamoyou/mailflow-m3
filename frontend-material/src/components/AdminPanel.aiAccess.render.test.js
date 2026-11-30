@@ -180,6 +180,38 @@ describe('AI settings: Allow AI for new users', () => {
     assert.equal(isOn(toggle()), false);
   });
 
+  test('saves a translation model and clears it without changing the default model', async () => {
+    config = CONFIG;
+    newUsersEnabled = true;
+    await open('ai');
+    const expander = [...document.querySelectorAll('summary')].find(el => el.textContent === 'admin.ai.taskModels');
+    assert.ok(expander);
+    await click(expander);
+    const model = document.querySelector('input[aria-label="admin.ai.taskTranslate"]');
+    const effort = document.querySelector('select[aria-label="admin.ai.taskTranslate · admin.ai.reasoningEffort"]');
+    assert.ok(model);
+    assert.ok(effort);
+    assert.equal(model.placeholder, 'm');
+    assert.equal(model.value, '');
+    const change = (input, value) => React.act(async () => {
+      const prototype = Object.getPrototypeOf(input);
+      Object.getOwnPropertyDescriptor(prototype, 'value').set.call(input, value);
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+      input.dispatchEvent(new window.Event('change', { bubbles: true }));
+    });
+    await change(model, 'glm-5.3-flash');
+    await change(effort, 'low');
+    await save();
+    assert.equal(saved.at(-1).apiKeyConfig.model, 'm');
+    assert.deepEqual(saved.at(-1).apiKeyConfig.taskModels, {
+      translate: { model: 'glm-5.3-flash', reasoningEffort: 'low' },
+    });
+    await change(model, '');
+    await change(effort, '');
+    await save();
+    assert.deepEqual(saved.at(-1).apiKeyConfig.taskModels, {});
+  });
+
   test('clicking its label text toggles it too', async () => {
     config = CONFIG;
     newUsersEnabled = true;

@@ -20,6 +20,12 @@ const JSON_BODY_LIMIT_BYTES = 2 * 1024 * 1024;
 const SSE_EVENT_LIMIT_BYTES = 256 * 1024;
 const OUTPUT_LIMIT_CHARS = 2 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 60_000;
+const OPENCODE_GO_BASE_URL = 'https://opencode.ai/inference/go/openai/v1';
+const AI_MODEL_TASKS = ['translate', 'summarize', 'reply', 'compose', 'action', 'categorize'];
+const REASONING_EFFORTS = new Set(['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+const GO_TRANSLATION_SCHEMA_MODELS = new Set([
+  'mimo-v2.6-flash', 'glm-5.3-flash', 'qwen3.8-flash', 'qwen4-max', 'deepseek-v4.1-flash',
+]);
 
 export class AiProviderError extends Error {
   // `expose` marks an error whose message is safe to show the caller (already
@@ -76,6 +82,32 @@ function normalizeExtraHeaders(value) {
     }));
 }
 
+function normalizeTaskModels(value, strict = false) {
+  if (value === undefined) return {};
+  const invalid = () => new AiProviderError('Invalid AI feature model or reasoning effort', { status: 400 });
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    if (strict) throw invalid();
+    return {};
+  }
+  const models = {};
+  for (const [task, entry] of Object.entries(value)) {
+    if (!AI_MODEL_TASKS.includes(task) || !entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      if (strict) throw invalid();
+      continue;
+    }
+    const model = cleanString(entry.model);
+    const reasoningEffort = cleanString(entry.reasoningEffort);
+    if ((entry.model !== undefined && typeof entry.model !== 'string') || model.length > 200
+        || (entry.reasoningEffort !== undefined && typeof entry.reasoningEffort !== 'string')
+        || !REASONING_EFFORTS.has(reasoningEffort)) {
+      if (strict) throw invalid();
+      continue;
+    }
+    if (model || reasoningEffort) models[task] = { model, reasoningEffort };
+  }
+  return models;
+}
+
 export function normalizeAiConfig(raw = {}) {
   const hasStructuredConfig = raw.apiKeyConfig && typeof raw.apiKeyConfig === 'object';
   const apiSource = hasStructuredConfig ? raw.apiKeyConfig : raw;
@@ -83,6 +115,7 @@ export function normalizeAiConfig(raw = {}) {
     ? raw.chatgptConfig
     : {};
   const provider = PROVIDERS.has(raw.provider) ? raw.provider : AI_PROVIDER_API_KEY;
+  const taskModels = normalizeTaskModels(apiSource.taskModels);
   return {
     enabled: raw.enabled !== false,
     provider,
@@ -91,6 +124,7 @@ export function normalizeAiConfig(raw = {}) {
       apiKey: apiSource.apiKey || null,
       model: cleanString(apiSource.model),
       extraHeaders: normalizeExtraHeaders(apiSource.extraHeaders),
+      ...(Object.keys(taskModels).length ? { taskModels } : {}),
     },
     chatgptConfig: {
       model: cleanString(chatgptSource.model) || DEFAULT_CODEX_MODEL,
@@ -270,9 +304,12 @@ export function createAiProvider({
     const extraHeaders = incomingApi.extraHeaders === undefined
       ? (existing?.apiKeyConfig.extraHeaders || [])
       : resolveExtraHeaders(incomingApi.extraHeaders, existing?.apiKeyConfig.extraHeaders || []);
+    const taskModels = incomingApi.taskModels === undefined
+      ? existing?.apiKeyConfig.taskModels
+      : normalizeTaskModels(incomingApi.taskModels, true);
     const config = normalizeAiConfig({
       ...input,
-      apiKeyConfig: { ...incomingApi, apiKey: storedKey, extraHeaders },
+      apiKeyConfig: { ...incomingApi, apiKey: storedKey, extraHeaders, taskModels },
     });
 
     if (config.enabled && config.provider === AI_PROVIDER_API_KEY
@@ -363,7 +400,7 @@ export function createAiProvider({
     const headers = Object.fromEntries(extra);
     headers['Content-Type'] = 'application/json';
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-    if (config.apiKeyConfig.baseUrl === 'https://opencode.ai/inference/go/openai/v1') {
+    if (config.apiKeyConfig.baseUrl === OPENCODE_GO_BASE_URL) {
       headers['User-Agent'] = MAILER_ID.replace(' ', '/');
       // Keep routing stable across follow-ups without exposing user IDs or email text.
       headers['x-opencode-session'] = createHmac('sha256', apiKey || 'mailflow')
@@ -373,10 +410,18 @@ export function createAiProvider({
     return { headers, secrets: [apiKey, ...extra.map(([, value]) => value)] };
   }
 
-  async function completeApiKey(config, messages, { signal, maxTokens, allowEmpty = false, userId } = {}) {
+  function apiKeyModel(config, purpose) {
+    const override = config.apiKeyConfig.taskModels?.[purpose];
+    return {
+      model: override?.model || config.apiKeyConfig.model,
+      ...(override?.reasoningEffort ? { reasoning_effort: override.reasoningEffort } : {}),
+    };
+  }
+
+  async function completeApiKey(config, messages, { signal, maxTokens, allowEmpty = false, userId, purpose } = {}) {
     const { headers, secrets } = apiKeyRequest(config, messages, userId);
     const body = {
-      model: config.apiKeyConfig.model,
+      ...apiKeyModel(config, purpose),
       messages,
       ...(Number.isFinite(maxTokens) ? { max_tokens: maxTokens } : {}),
       stream: false,
@@ -416,12 +461,31 @@ export function createAiProvider({
     }
   }
 
-  async function* streamApiKey(config, messages, { signal, userId } = {}) {
+  async function* streamApiKey(config, messages, { signal, userId, purpose, bodyTranslationSegmentCount } = {}) {
     const { headers, secrets } = apiKeyRequest(config, messages, userId);
-    const request = await openProviderRequest(fetchFn, `${config.apiKeyConfig.baseUrl}/chat/completions`, {
+    const { baseUrl, taskModels } = config.apiKeyConfig;
+    const body = { ...apiKeyModel(config, purpose), messages, stream: true };
+    if (purpose === 'translate' && bodyTranslationSegmentCount && taskModels?.translate
+        && baseUrl === OPENCODE_GO_BASE_URL && GO_TRANSLATION_SCHEMA_MODELS.has(body.model)) {
+      // Keep the streamed array aligned with the original email's text nodes.
+      body.response_format = {
+        type: 'json_schema',
+        json_schema: {
+          name: 'body_translation',
+          strict: true,
+          schema: {
+            type: 'array',
+            items: { type: 'string' },
+            minItems: bodyTranslationSegmentCount,
+            maxItems: bodyTranslationSegmentCount,
+          },
+        },
+      };
+    }
+    const request = await openProviderRequest(fetchFn, `${baseUrl}/chat/completions`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ model: config.apiKeyConfig.model, messages, stream: true }),
+      body: JSON.stringify(body),
     }, { signal, timeoutMs: 120_000 });
     try {
       const { response } = request;

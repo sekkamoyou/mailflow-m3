@@ -76,7 +76,7 @@ export async function summarizeMessage({ userId, subject, from, content, maxLen 
     if (!await summarizeAvailable(userId)) return null;
     const response = await completeText(
       [{ role: 'user', content: buildSummaryPrompt({ subject, from, content, maxLen }) }],
-      { maxTokens: maxLen }
+      { maxTokens: maxLen, purpose: 'summarize' }
     );
     return sanitizeSummaryLine(response, maxLen);
   } catch {

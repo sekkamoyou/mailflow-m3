@@ -264,7 +264,15 @@ router.post('/ai/chat', requireAuth, async (req, res) => {
   res.flushHeaders();
 
   try {
-    for await (const delta of streamChat(providerMessages, { signal: controller.signal, userId: req.session.userId })) {
+    const segmentCount = req.body?.bodyTranslationSegmentCount;
+    const bodyTranslation = purpose === 'translate'
+      && Number.isInteger(segmentCount) && segmentCount >= 1 && segmentCount <= 4000;
+    for await (const delta of streamChat(providerMessages, {
+      signal: controller.signal,
+      userId: req.session.userId,
+      ...(purpose === undefined ? {} : { purpose }),
+      ...(bodyTranslation ? { bodyTranslationSegmentCount: segmentCount } : {}),
+    })) {
       if (controller.signal.aborted || res.destroyed) break;
       res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: delta } }] })}\n\n`);
     }

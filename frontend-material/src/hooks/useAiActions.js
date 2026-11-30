@@ -80,7 +80,7 @@ export function useAiActions(messageId, body, subject) {
     try {
       const { messages, truncated } = buildAiActionMessages(promptText, textContent);
       const fullText = await api.ai.chat(messages, {
-        purpose: 'summarize',
+        purpose: action.builtin ? 'summarize' : 'action',
         signal: ctrl.signal,
         onDelta: (text) => {
           applyIfViewing(r => ({ ...r, [key]: { status: 'loading', text, label: actionLabel, truncated } }));
