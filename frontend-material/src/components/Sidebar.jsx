@@ -4,7 +4,7 @@ import { useMenuFocus } from '../material/useMenuFocus.js';
 import MaterialDialog from '../material/MaterialDialog.jsx';
 import { MaterialIcon } from '../material/controls.jsx';
 import { MaterialButton, MaterialInput } from '../material/controls.jsx';
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import AccountMark from './AccountMark.jsx';
 import { useTranslation } from 'react-i18next';
 import { useStore } from '../store/index.js';
@@ -896,20 +896,11 @@ export default function Sidebar({ onClose, expandedRail = false } = {}) {
       <div className="material-compose-slot" style={{ padding: '12px 10px' }}>
         <MaterialButton
           onClick={() => openCompose({})}
-          variant="fab" className="btn-press"
-          style={{
-            width: '100%', padding: sidebarCollapsed ? '10px' : '10px 14px',
-            background: 'var(--accent)', border: 'none', borderRadius: 'var(--md-sys-shape-corner-small)',
-            color: 'var(--accent-text)', fontSize: 'var(--md-sys-typescale-body-medium-size)', fontWeight: 500,
-            cursor: 'pointer', display: 'flex', alignItems: 'center',
-            justifyContent: sidebarCollapsed ? 'center' : 'flex-start',
-            gap: 8, transition: 'opacity 0.15s',
-          }}
-          
-          
+          variant="fab" className="btn-press" aria-label={t('sidebar.compose')}
+          style={{ width: '100%', display: 'flex', justifyContent: 'flex-start' }}
         >
           {ICONS.compose}
-          {!sidebarCollapsed && t('sidebar.compose')}
+          <SidebarFitLabel>{t('sidebar.compose')}</SidebarFitLabel>
         </MaterialButton>
       </div>
 
@@ -926,6 +917,7 @@ export default function Sidebar({ onClose, expandedRail = false } = {}) {
         {accounts.filter(a => a.enabled).length >= 2 && (
           <NavItem
             mailboxRow
+            fitLabel
             icon={ICONS.inbox}
             label={t('sidebar.allInboxes')}
             active={isUnified && selectedFolder !== SNOOZED_FOLDER && !isScheduledView && !showContacts}
@@ -1802,18 +1794,12 @@ export default function Sidebar({ onClose, expandedRail = false } = {}) {
         </div>
       ) : (
         <>
-          <div style={{ padding: '16px 8px 8px' }}>
+          <div className="material-sidebar-profile">
           <MaterialButton variant="navigation" type="button" aria-haspopup="dialog" aria-expanded={userMenuOpen}
+            aria-label={user?.displayName || user?.username || 'Account'}
             ref={userMenuBtnRef}
             onClick={openUserMenu}
-            style={{
-              display: 'flex', alignItems: 'center',
-              gap: 8, padding: sidebarCollapsed ? '7px' : '7px 10px',
-              borderRadius: 'var(--md-sys-shape-corner-small)', cursor: 'pointer',
-              background: userMenuOpen ? 'var(--bg-hover)' : 'transparent',
-              transition: 'background 0.1s',
-              justifyContent: sidebarCollapsed ? 'center' : 'flex-start',
-            }}
+            style={{ display: 'flex' }}
             
             
           >
@@ -1829,18 +1815,12 @@ export default function Sidebar({ onClose, expandedRail = false } = {}) {
                 {((user?.displayName || user?.username || '?')[0]).toUpperCase()}
               </div>
             )}
-            {!sidebarCollapsed && (
-              <>
-                <span style={{
-                  flex: 1, fontSize: 'var(--md-sys-typescale-body-medium-size)', fontWeight: 500,
-                  color: 'var(--text-primary)',
-                  overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                }}>
-                  {user?.displayName || user?.username || 'Account'}
-                </span>
-                <MaterialIcon name="expand_more" />
-              </>
-            )}
+            <SidebarFitLabel>
+              <span className="material-sidebar-profile-name">
+                {user?.displayName || user?.username || 'Account'}
+              </span>
+              <MaterialIcon name="expand_more" />
+            </SidebarFitLabel>
           </MaterialButton>
         </div>
         </>
@@ -2019,13 +1999,50 @@ export default function Sidebar({ onClose, expandedRail = false } = {}) {
   );
 }
 
+function SidebarFitLabel({ children }) {
+  const ref = useRef(null);
+
+  useLayoutEffect(() => {
+    const slot = ref.current;
+    const content = slot.firstElementChild;
+    const update = () => {
+      const needed = content.getBoundingClientRect().width;
+      slot.toggleAttribute('data-fits', needed > 0 && needed <= slot.getBoundingClientRect().width);
+    };
+    update();
+    const Observer = slot.ownerDocument.defaultView.ResizeObserver;
+    if (!Observer) return;
+    const observer = new Observer(update);
+    observer.observe(slot);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, []);
+
+  return <span ref={ref} className="material-sidebar-fit"><span>{children}</span></span>;
+}
+
 // `alert` (the Scheduled entry's "2 need attention") adds a red dot and is said with the label.
-function NavItem({ icon, label, active, collapsed, badge, badgeStale = false, badgeTitle, alert = null, onClick, mailboxRow = false }) {
+function NavItem({ icon, label, active, collapsed, badge, badgeStale = false, badgeTitle, alert = null, onClick, mailboxRow = false, fitLabel = false }) {
   const navBadge = unreadBadge({ count: badge, stale: badgeStale, max: 999 });
   // The name says what the badge and the dot show: "Scheduled, Waiting to be sent: 1, Need
   // attention: 3". Only an entry with its own badge title (Scheduled) names its count.
   const parts = [label, badgeTitle && navBadge ? badgeTitle : null, alert].filter(Boolean);
   const name = parts.length > 1 ? parts.join(', ') : null;
+  const details = <>
+    <span style={{ fontSize: 'var(--md-sys-typescale-body-medium-size)', fontWeight: active ? 500 : 400, flex: 1 }}>{label}</span>
+    {alert && (
+      <span data-nav-alert="" aria-hidden="true" style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--red)', flexShrink: 0 }} />
+    )}
+    {navBadge && (
+      <span title={badgeTitle || navBadge.title} style={{
+        fontSize: 'var(--md-sys-typescale-body-small-size)', fontWeight: 600, color: 'var(--accent-text)',
+        background: 'var(--accent)', padding: '1px 7px',
+        borderRadius: 'var(--md-sys-shape-corner-medium)', minWidth: 20, textAlign: 'center',
+      }}>
+        {navBadge.text}
+      </span>
+    )}
+  </>;
   return (
     <div data-md-state=""
       data-mailbox-row={mailboxRow ? '' : undefined}
@@ -2043,32 +2060,16 @@ function NavItem({ icon, label, active, collapsed, badge, badgeStale = false, ba
         background: active ? 'var(--bg-hover)' : 'transparent',
         color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
         transition: 'background 0.1s, color 0.1s',
-        justifyContent: collapsed ? 'center' : 'flex-start',
+        justifyContent: collapsed && !fitLabel ? 'center' : 'flex-start',
         position: 'relative',
       }}
       
       
     >
       <span style={{ flexShrink: 0 }}>{icon}</span>
-      {!collapsed && (
-        <>
-          <span style={{ fontSize: 'var(--md-sys-typescale-body-medium-size)', fontWeight: active ? 500 : 400, flex: 1 }}>{label}</span>
-          {alert && (
-            <span data-nav-alert="" aria-hidden="true" style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--red)', flexShrink: 0 }} />
-          )}
-          {navBadge && (
-            <span title={badgeTitle || navBadge.title} style={{
-              fontSize: 'var(--md-sys-typescale-body-small-size)', fontWeight: 600, color: 'var(--accent-text)',
-              background: 'var(--accent)', padding: '1px 7px',
-              borderRadius: 'var(--md-sys-shape-corner-medium)', minWidth: 20, textAlign: 'center',
-            }}>
-              {navBadge.text}
-            </span>
-          )}
-        </>
-      )}
-      {collapsed && (navBadge || alert) && (
-        <div style={{
+      {fitLabel ? <SidebarFitLabel>{details}</SidebarFitLabel> : !collapsed && details}
+      {(collapsed || fitLabel) && (navBadge || alert) && (
+        <div className="material-sidebar-badge-dot" style={{
           position: 'absolute', top: 6, right: 6,
           width: 7, height: 7, borderRadius: '50%',
           background: alert ? 'var(--red)' : 'var(--accent)',

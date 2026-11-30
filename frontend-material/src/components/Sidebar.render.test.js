@@ -116,6 +116,46 @@ test('the account menu keeps source links in the About screen', async () => {
   await React.act(async () => useStore.setState({ user: null }));
 });
 
+test('sidebar labels follow the available space and fit again after reopening', async t => {
+  const updates = new Map();
+  const Observer = dom.window.ResizeObserver;
+  dom.window.ResizeObserver = class {
+    constructor(update) { this.update = update; }
+    observe(element) { updates.set(element, this.update); }
+    disconnect() {}
+  };
+  t.after(() => { dom.window.ResizeObserver = Observer; });
+
+  await mount({ state: {
+    accounts: [ACCOUNT, { ...ACCOUNT, id: 'acct-2' }],
+    sidebarCollapsed: false,
+  } });
+  const slots = [...document.querySelectorAll('.material-sidebar-fit')];
+  assert.equal(slots.length, 3);
+  for (const slot of slots) {
+    const content = slot.firstElementChild;
+    let available = 60;
+    let needed = 80;
+    slot.getBoundingClientRect = () => ({ width: available });
+    content.getBoundingClientRect = () => ({ width: needed });
+    updates.get(slot)();
+    assert.equal(slot.hasAttribute('data-fits'), false);
+    available = 80;
+    updates.get(slot)();
+    assert.equal(slot.hasAttribute('data-fits'), true);
+    available = 50;
+    updates.get(slot)();
+    assert.equal(slot.hasAttribute('data-fits'), false);
+    available = 80;
+    needed = 90;
+    updates.get(content)();
+    assert.equal(slot.hasAttribute('data-fits'), false);
+    needed = 75;
+    updates.get(content)();
+    assert.equal(slot.hasAttribute('data-fits'), true);
+  }
+});
+
 describe('Sidebar — collapsed folders show their subfolders\' unread mail (#536)', () => {
   test('a collapsed container folder shows the total of its subfolders', async () => {
     await mount({ collapsed: ['Investments'] });
