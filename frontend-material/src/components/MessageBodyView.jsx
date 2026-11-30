@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { frameListenersRun, returnFocusFromFrame } from '../utils/frameFocus.js';
 import { measureContentHeight, createHeightController, forceEagerImages, pinFrameRoot, createScrollExpander } from '../utils/emailFrameHeight.js';
@@ -55,7 +55,7 @@ let frameDocCount = 0;
 //
 // The experimental div renderer (VITE_EMAIL_DIV_RENDER) is deliberately NOT here: it is off
 // by default and untested, and moving it would double the size of this change.
-function MessageBodyView({ body, messageId, emailScaleRef, hasNativeContextTarget, onContextMenu, iframeRef, dark = false, onDarkResult }) {
+function MessageBodyView({ body, messageId, emailScaleRef, hasNativeContextTarget, onContextMenu, iframeRef, dark = false, onDarkResult, translation }) {
   const { t } = useTranslation();
   // Holds the ResizeObserver watching the frame's document, so the effect can disconnect the
   // previous one before observing a new document.
@@ -84,9 +84,34 @@ function MessageBodyView({ body, messageId, emailScaleRef, hasNativeContextTarge
     nativeTargetRef.current = hasNativeContextTarget;
   });
   const shownDocRef = useRef(null);
+  const translationRef = useRef(null);
+  const bindingRef = useRef(null);
+  const [unmatchedHtml, setUnmatchedHtml] = useState(null);
+  const originalHtml = body?.html;
+  const inPlace = unmatchedHtml !== originalHtml;
+  const html = inPlace || !translation ? originalHtml : translation.prepared.render(translation.segments);
   // A new key for each email shown in the frame (see onLoaded).
   // eslint-disable-next-line react-hooks/exhaustive-deps -- a new key whenever the email changes
-  const docKey = useMemo(() => String(++frameDocCount), [body?.html, messageId]);
+  const docKey = useMemo(() => String(++frameDocCount), [html, messageId]);
+
+  const updateTranslation = useCallback(doc => {
+    if (!inPlace || doc.getElementById(SCALE_WRAPPER)?.getAttribute('data-mf-doc') !== docKey) return;
+    const next = translationRef.current;
+    if (bindingRef.current?.doc !== doc) {
+      if (!next) return;
+      const apply = next.prepared.bind(doc.getElementById(SCALE_WRAPPER));
+      // Malformed markup can parse differently inside the frame than in a template.
+      if (!apply) { setUnmatchedHtml(originalHtml); return; }
+      bindingRef.current = { doc, apply };
+    }
+    bindingRef.current.apply(next?.segments ?? []);
+  }, [docKey, inPlace, originalHtml]);
+
+  useLayoutEffect(() => {
+    translationRef.current = translation;
+    const doc = iframeRef.current?.contentDocument;
+    if (doc && doc.readyState !== 'loading') updateTranslation(doc);
+  }, [iframeRef, translation, updateTranslation]);
 
   function showDarkOrNot(doc) {
     let outcome = 'light';
@@ -106,7 +131,7 @@ function MessageBodyView({ body, messageId, emailScaleRef, hasNativeContextTarge
 
   useEffect(() => {
     const iframe = iframeRef.current;
-    if (!iframe || !body?.html) return;
+    if (!iframe || !html) return;
 
     let rafId;
     let scheduleMeasure = () => { rafId = requestAnimationFrame(setHeight); };
@@ -175,6 +200,7 @@ function MessageBodyView({ body, messageId, emailScaleRef, hasNativeContextTarge
       // the cleanup tore down.
       if (doc === initialisedDoc) return;
       initialisedDoc = doc;
+      updateTranslation(doc);
 
       emailScaleRef.current = 1; // reset for each new email
 
@@ -407,7 +433,7 @@ function MessageBodyView({ body, messageId, emailScaleRef, hasNativeContextTarge
       iframe.removeEventListener('load', onLoaded);
       emailScaleRef.current = 1;
     };
-  }, [body?.html, messageId, docKey, emailScaleRef, iframeRef]);
+  }, [html, messageId, docKey, emailScaleRef, iframeRef, updateTranslation]);
 
   // With dark bodies on, the frame stays hidden until the dark pass has run. The browser parses
   // and paints the frame's document on its own schedule, and could paint it before the page's
@@ -416,8 +442,8 @@ function MessageBodyView({ body, messageId, emailScaleRef, hasNativeContextTarge
   // paint, and again for each new email; a light reader's frame is never hidden.
   useLayoutEffect(() => {
     const iframe = iframeRef.current;
-    if (iframe && body?.html && darkRef.current) iframe.style.setProperty('visibility', 'hidden');
-  }, [body?.html, docKey, iframeRef]);
+    if (iframe && html && darkRef.current) iframe.style.setProperty('visibility', 'hidden');
+  }, [html, docKey, iframeRef]);
 
   // The toggle: switch the document already shown, without reloading it, before the browser
   // paints. Its layout can change with a sender's dark design; the ResizeObserver on its body
@@ -429,7 +455,7 @@ function MessageBodyView({ body, messageId, emailScaleRef, hasNativeContextTarge
 
   // The frame's document (utils/emailFrameDoc.js): the email as sent, carrying the theme's dark
   // colors and the sender's own dark design switched off until showDarkOrNot uses them.
-  const srcDoc = buildFrameDoc({ html: body.html, palette, darkCss: body.darkCss, remoteImagesBlocked: body.remoteImagesBlocked, remoteImagesProxied: body.remoteImagesProxied, docKey });
+  const srcDoc = buildFrameDoc({ html, palette, darkCss: body.darkCss, remoteImagesBlocked: body.remoteImagesBlocked, remoteImagesProxied: body.remoteImagesProxied, docKey });
 
   return (
     <iframe

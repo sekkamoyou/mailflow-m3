@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MaterialButton, MaterialIcon } from '../material/controls.jsx';
 import { useStore } from '../store/index.js';
@@ -9,10 +9,12 @@ import { htmlLang } from '../utils/browserLanguage.js';
 
 const MAX_ENTRIES = 50;
 const MAX_CHARS = 40 * 1024 * 1024;
-const sizeOf = entry => entry.source.length + entry.text.length;
+const sizeOf = entry => entry.source.length + entry.segments.reduce((size, text) => size + text.length, 0);
 const pendingWrites = new Map();
 
-function rememberTranslation(userId, scope, entry) {
+function rememberTranslation(userId, scope, source, translation, prepared) {
+  if (translation && translation.segments.length !== prepared.segments.length) throw new Error('Incomplete body translation');
+  const entry = translation ? { source, segments: translation.segments, translated: translation.translated } : null;
   useStore.setState(state => {
     if (state.user?.id !== userId || (!entry && !state.bodyTranslations.has(scope))) return state;
     const bodyTranslations = new Map(state.bodyTranslations);
@@ -29,7 +31,7 @@ function rememberTranslation(userId, scope, entry) {
   });
 }
 
-export function useMessageBodyTranslation({ active, aiStatus, messageId, body }) {
+export function useMessageBodyTranslation({ active, aiStatus, messageId, body, renderHtml = false }) {
   const { t, i18n } = useTranslation();
   const userId = useStore(state => state.user?.id);
   const language = htmlLang(i18n.language || 'en');
@@ -68,9 +70,7 @@ export function useMessageBodyTranslation({ active, aiStatus, messageId, body })
         if (cancelled || useStore.getState().user?.id !== userId) return;
         const { translation } = await api.bodyTranslations.get(messageId, language, fingerprint);
         if (cancelled) return;
-        rememberTranslation(userId, scope, translation ? {
-          source, text: prepared.render(translation.segments), translated: translation.translated,
-        } : null);
+        rememberTranslation(userId, scope, source, translation, prepared);
         setLookup({ scope, source, fingerprint, prepared });
       } catch {
         if (!cancelled) setLookup({ scope, source, error: true });
@@ -82,7 +82,7 @@ export function useMessageBodyTranslation({ active, aiStatus, messageId, body })
 
   const save = async change => {
     if (!remote?.prepared || pendingWrites.has(scope) || useStore.getState().user?.id !== userId) return;
-    setView({ scope, source, saving: true });
+    setView({ scope, source, saving: true, segments: change.segments });
     const args = [messageId, language, remote.fingerprint];
     const write = change.segments
       ? api.bodyTranslations.save(...args, change.segments)
@@ -90,9 +90,7 @@ export function useMessageBodyTranslation({ active, aiStatus, messageId, body })
     pendingWrites.set(scope, write);
     try {
       const { translation } = await write;
-      rememberTranslation(userId, scope, {
-        source, text: remote.prepared.render(translation.segments), translated: translation.translated,
-      });
+      rememberTranslation(userId, scope, source, translation, remote.prepared);
       setView(state => state?.scope === scope && state.source === source ? null : state);
     } catch {
       setView(state => state?.scope === scope && state.source === source
@@ -109,15 +107,28 @@ export function useMessageBodyTranslation({ active, aiStatus, messageId, body })
     const controller = aiRuns.start(messageId, key, new AbortController());
     request.current = controller;
     setView({ scope, source, loading: true });
+    const partial = [];
+    let frame = null;
+    const showPart = (index, value) => {
+      if (controller.signal.aborted) return;
+      partial[index] = value;
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        if (!controller.signal.aborted) setView({ scope, source, loading: true, segments: partial.slice() });
+      });
+    };
     try {
       const target = new Intl.DisplayNames(['en'], { type: 'language' }).of(language);
-      const segments = await translateBodySegments(remote.prepared.segments, target, messages =>
-        api.ai.chat(messages, { purpose: 'summarize', signal: controller.signal })
+      const segments = await translateBodySegments(remote.prepared.segments, target, (messages, onDelta) =>
+        api.ai.chat(messages, { purpose: 'summarize', signal: controller.signal, onDelta }), showPart
       );
+      if (frame !== null) { cancelAnimationFrame(frame); frame = null; }
       if (!controller.signal.aborted) await save({ segments });
     } catch {
       if (!controller.signal.aborted) setView({ scope, source, error: true });
     } finally {
+      if (frame !== null) cancelAnimationFrame(frame);
       if (request.current === controller) {
         request.current = null;
         if (controller.signal.aborted) {
@@ -128,7 +139,14 @@ export function useMessageBodyTranslation({ active, aiStatus, messageId, body })
     }
   };
 
-  const displayBody = current?.translated ? { ...body, [format]: current.text } : body;
+  const restoreCached = Boolean(current?.translated);
+  const prepared = useMemo(() => remote?.prepared ?? (restoreCached ? prepareBodyTranslation({ [format]: source }) : null),
+    [remote?.prepared, restoreCached, format, source]);
+  const segments = operation?.segments ?? operation?.retry?.segments ?? (current?.translated ? current.segments : null);
+  const displayBody = useMemo(() => prepared && segments && (format === 'text' || renderHtml)
+    ? { ...body, [format]: prepared.render(segments) } : body, [body, format, prepared, renderHtml, segments]);
+  const frameTranslation = useMemo(() => prepared && segments && format === 'html' && !renderHtml
+    ? { prepared, segments } : null, [format, prepared, renderHtml, segments]);
   const unavailable = aiStatus != null && !canTranslate;
   const syncError = remote?.error || operation?.retry;
   const toggleLabel = current?.translated ? 'message.showOriginalBody'
@@ -161,5 +179,5 @@ export function useMessageBodyTranslation({ active, aiStatus, messageId, body })
       </>}
     </div>
   ) : null;
-  return { displayBody, controls };
+  return { displayBody, frameTranslation, controls };
 }

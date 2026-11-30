@@ -231,8 +231,8 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
   const [showTodoistModal, setShowTodoistModal] = useState(false);
   const [aiStatus, setAiStatus] = useState(null);
   const aiSummariesEnabled = aiStatus?.enabled && aiStatus?.features?.summarize;
-  const { displayBody, controls: translationControls } = useMessageBodyTranslation({
-    active: !loadingBody && !bodyError, aiStatus, messageId: selectedMessageId, body,
+  const { displayBody, frameTranslation, controls: translationControls } = useMessageBodyTranslation({
+    active: !loadingBody && !bodyError, aiStatus, messageId: selectedMessageId, body, renderHtml: USE_DIV_RENDER,
   });
   // Per-action results for the current message: { [actionKey]: { status, text, label } }.
   // status: 'loading' | 'done' | 'error'. Restored from localStorage on message change.
@@ -1702,6 +1702,7 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
                 <MessageBodyView
                   iframeRef={iframeRef}
                   body={displayBody}
+                  translation={frameTranslation}
                   dark={bodyDark}
                   onDarkResult={result => setDarkResult({ id: selectedMessageId, ...result })}
                   messageId={selectedMessageId}

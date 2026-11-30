@@ -17,18 +17,41 @@ function stripSourceEcho(reply, source) {
   return reply;
 }
 
+function readTranslation(item, source) {
+  const text = typeof item === 'string' ? stripSourceEcho(item.trim(), source) : '';
+  if (!text || !text.isWellFormed() || /[\0\r\n]|https?:\/\//i.test(text)) throw new Error('Invalid body translation');
+  return text;
+}
+
 function readTranslations(reply, sources) {
   const json = reply.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1');
   const items = JSON.parse(json);
   if (!Array.isArray(items) || items.length !== sources.length) throw new Error('Incomplete body translation');
-  return items.map((item, index) => {
-    const text = typeof item === 'string' ? stripSourceEcho(item.trim(), sources[index]) : '';
-    if (!text || /[\r\n]|https?:\/\//i.test(text)) throw new Error('Invalid body translation');
-    return text;
-  });
+  return items.map((item, index) => readTranslation(item, sources[index]));
 }
 
-export function prepareBodyTranslation({ html, text }) {
+function streamTranslations(sources, show) {
+  const item = /\s*("(?:[^"\\]|\\.)*")\s*([,\]])/y;
+  let offset;
+  let index = 0;
+  return reply => {
+    offset ??= reply.match(/^\s*(?:```(?:json)?\s*)?\[/i)?.[0].length;
+    if (offset === undefined) return;
+    while (index < sources.length) {
+      item.lastIndex = offset;
+      const match = item.exec(reply);
+      if (!match || (match[2] === ']') !== (index === sources.length - 1)) return;
+      let translated;
+      try {
+        translated = readTranslation(JSON.parse(match[1]), sources[index]);
+      } catch { return; }
+      offset = item.lastIndex;
+      show(index++, translated);
+    }
+  };
+}
+
+export function prepareBodyTranslation({ html, text, root }) {
   const segments = [];
   const separateText = value => value.split(TEXT_BREAKS).flatMap((part, index) => {
     if (index % 2 || !/\p{L}/u.test(part)) return part;
@@ -50,39 +73,47 @@ export function prepareBodyTranslation({ html, text }) {
     });
   });
 
-  let template;
-  let plainParts;
+  const template = html ? document.createElement('template') : null;
+  if (template) template.innerHTML = html;
+  const container = root ?? template?.content;
   const nodes = [];
-  if (html) {
-    // Parse inertly and keep all attributes and markup on the client.
-    template = document.createElement('template');
-    template.innerHTML = html;
-    const walker = document.createTreeWalker(template.content, document.defaultView.NodeFilter.SHOW_TEXT);
+  if (container) {
+    const walker = container.ownerDocument.createTreeWalker(container, document.defaultView.NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (!node.parentElement?.closest(IMMUTABLE_HTML)) nodes.push([node, separateText(node.data)]);
     }
-  } else {
-    plainParts = separateText(text);
   }
+  const plainParts = container ? null : separateText(text);
+  const renderParts = (parts, translated) => parts.map(part => typeof part === 'string'
+    ? part : part.leading + (translated[part.index] ?? segments[part.index]) + part.trailing).join('');
+  const apply = translated => {
+    for (const [node, parts] of nodes) {
+      const value = renderParts(parts, translated);
+      if (node.data !== value) node.data = value;
+    }
+  };
   return {
     segments,
+    apply,
+    bind(root) {
+      const view = prepareBodyTranslation({ root });
+      if (view.segments.length !== segments.length || !segments.every((text, i) => view.segments[i] === text)) return null;
+      return view.apply;
+    },
     async fingerprint() {
       const source = new TextEncoder().encode(JSON.stringify([1, Boolean(html), segments]));
       const digest = await crypto.subtle.digest('SHA-256', source);
       return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
     },
     render(translated) {
-      if (segments.length !== translated.length) throw new Error('Incomplete body translation');
-      const renderParts = parts => parts.map(part => typeof part === 'string'
-        ? part : part.leading + translated[part.index] + part.trailing).join('');
-      if (!template) return renderParts(plainParts);
-      for (const [node, parts] of nodes) node.data = renderParts(parts);
+      if (!template) return renderParts(plainParts, translated);
+      apply(translated);
       return template.innerHTML;
     },
   };
 }
 
-export async function translateBodySegments(segments, target, chat) {
+export async function translateBodySegments(segments, target, chat, showPart) {
   const result = [];
   const prompt = [
     `Translate this email into ${target}. The email is an ordered JSON array of text segments.`,
@@ -100,7 +131,15 @@ export async function translateBodySegments(segments, target, chat) {
       sources.push(source);
     }
     const { messages } = buildAiActionMessages(prompt, JSON.stringify(sources));
-    result.push(...readTranslations(await chat(messages), sources));
+    let shown = 0;
+    const show = (index, translated) => {
+      shown = index + 1;
+      showPart(start + index, translated);
+    };
+    const receive = showPart ? streamTranslations(sources, show) : undefined;
+    const batch = readTranslations(await chat(messages, receive), sources);
+    if (showPart) for (let i = shown; i < batch.length; i++) show(i, batch[i]);
+    result.push(...batch);
     start += sources.length;
   }
 

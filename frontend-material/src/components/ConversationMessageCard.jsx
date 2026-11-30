@@ -73,7 +73,7 @@ export default function ConversationMessageCard({ message, expanded, onToggle, o
   const shownDark = bodyDark && !darkRefused;
   const [loading, setLoading] = useState(false);
   const aiEnabled = Boolean(aiStatus?.enabled && aiStatus?.features?.summarize);
-  const { displayBody, controls: translationControls } = useMessageBodyTranslation({
+  const { displayBody, frameTranslation, controls: translationControls } = useMessageBodyTranslation({
     active: expanded && !preview && !loading && !error, aiStatus, messageId: message.id, body,
   });
   const iframeRef = useRef(null);
@@ -443,6 +443,7 @@ export default function ConversationMessageCard({ message, expanded, onToggle, o
               <MessageBodyView
                 iframeRef={iframeRef}
                 body={displayBody}
+                translation={frameTranslation}
                 dark={bodyDark}
                 onDarkResult={setDarkResult}
                 messageId={message.id}

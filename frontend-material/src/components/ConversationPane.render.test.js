@@ -566,12 +566,16 @@ describe('conversation actions', () => {
     const frame = message.querySelector('iframe');
     const control = () => message.querySelector('.material-body-translation-controls button');
     assert.ok(frame);
+    await React.act(async () => {
+      frame.contentDocument.body.innerHTML = new dom.window.DOMParser()
+        .parseFromString(frame.getAttribute('srcdoc'), 'text/html').body.innerHTML;
+      frame.dispatchEvent(new dom.window.Event('load'));
+    });
     assert.equal(control()?.textContent, 'message.translateBody');
     await click(control());
     const request = requests.findLast(entry => entry.url.endsWith('/ai/chat'));
     assert.match(JSON.parse(request.body).messages.at(-1).content, /Translate this email into English/);
-    const bodyText = () => new dom.window.DOMParser()
-      .parseFromString(frame.getAttribute('srcdoc'), 'text/html').querySelector('p').textContent;
+    const bodyText = () => frame.contentDocument.querySelector('p').textContent;
     assert.equal(bodyText(), 'Translated sample.');
     assert.equal(control()?.textContent, 'message.showOriginalBody');
     await click(control());

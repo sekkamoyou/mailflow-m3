@@ -734,6 +734,17 @@ describe('message body rendering', () => {
       root.render(React.createElement(MessagePane));
     });
     await React.act(async () => { await new Promise(r => setTimeout(r, 30)); });
+    await React.act(async () => {
+      const frame = document.querySelector('iframe');
+      if (!frame) return;
+      // jsdom does not navigate srcdoc. Give the frame the DOM the browser would have parsed.
+      const html = frame.getAttribute('srcdoc');
+      if (frame.dataset.testSrcDoc !== html) {
+        frame.contentDocument.body.innerHTML = new DOMParser().parseFromString(html, 'text/html').body.innerHTML;
+        frame.dataset.testSrcDoc = html;
+        frame.dispatchEvent(new dom.window.Event('load'));
+      }
+    });
   };
 
   test('AI classification is shown only when summaries are enabled', async () => {
@@ -763,7 +774,7 @@ describe('message body rendering', () => {
     await React.act(async () => useStore.setState({ bodyTranslations: new Map() }));
   });
 
-  const parseFrame = frame => new DOMParser().parseFromString(frame.getAttribute('srcdoc'), 'text/html');
+  const parseFrame = frame => frame.contentDocument;
 
   test('translation keeps the HTML reader and toggles back without another AI request', async () => {
     const { status, chat } = api.ai;
@@ -851,6 +862,97 @@ describe('message body rendering', () => {
     }
   });
 
+  test('shows validated stream items before completion, then writes only the whole translation', async () => {
+    const { status, chat } = api.ai;
+    const { save } = api.bodyTranslations;
+    let onDelta, resolveStream, finishSave, saved;
+    api.ai.status = async () => ({ enabled: true, features: { summarize: true } });
+    api.ai.chat = (_messages, options) => {
+      onDelta = options.onDelta;
+      return new Promise(resolve => { resolveStream = resolve; });
+    };
+    api.bodyTranslations.save = (...args) => {
+      saved = args[3];
+      return new Promise(resolve => {
+        finishSave = async () => resolve(await save(...args));
+      });
+    };
+    const settle = () => new Promise(resolve => setTimeout(resolve, 24));
+    try {
+      await React.act(async () => root.render(null));
+      await open('mix1');
+      const controls = document.querySelector('.material-body-translation-controls');
+      const frame = document.querySelector('iframe');
+      const html = frame.getAttribute('srcdoc');
+      const doc = frame.contentDocument;
+      const table = doc.querySelector('table');
+      const image = doc.querySelector('img');
+      const link = doc.querySelector('a');
+      const src = image.getAttribute('src');
+      const href = link.getAttribute('href');
+      await React.act(async () => controls.querySelector('button').click());
+      await React.act(async () => { onDelta('```json\n["First \\"quoted\\"'); await settle(); });
+      assert.match(table.textContent, /ご予約ありがとうございます/);
+      assert.equal(saved, undefined);
+      await React.act(async () => { onDelta('```json\n["First \\"quoted\\" text",'); await settle(); });
+      assert.equal(frame.getAttribute('srcdoc'), html);
+      assert.equal(frame.contentDocument, doc);
+      assert.equal(table.querySelector('strong').textContent, 'First "quoted" text');
+      assert.match(table.textContent, /受付 → 確認/);
+      assert.equal(controls.querySelector('[role=status]').textContent, 'message.translatingBody');
+      assert.equal(saved, undefined);
+
+      const complete = ['First "quoted" text', 'Reception', 'Check booking', 'Already in English → keep unchanged.'];
+      await React.act(async () => resolveStream(JSON.stringify(complete)));
+      assert.equal(link.textContent, 'Check booking');
+      assert.equal(controls.querySelector('[role=status]').textContent, 'common.saving');
+      assert.deepEqual(saved, complete);
+      assert.equal(translationRows.size, 0);
+      assert.equal(doc.querySelector('img'), image);
+      assert.equal(doc.querySelector('a'), link);
+      assert.equal(image.getAttribute('src'), src);
+      assert.equal(link.getAttribute('href'), href);
+      await React.act(async () => finishSave());
+      assert.equal(controls.querySelector('button').textContent, 'message.showOriginalBody');
+      assert.equal(translationRows.size, 1);
+      await React.act(async () => controls.querySelector('button').click());
+      assert.equal(table.querySelector('strong').textContent, 'ご予約ありがとうございます！');
+      assert.equal(doc.querySelector('img'), image);
+    } finally {
+      await React.act(async () => root.render(null));
+      Object.assign(api.ai, { status, chat });
+      api.bodyTranslations.save = save;
+    }
+  });
+
+  test('restores the original body and discards a partial preview when the stream is invalid', async () => {
+    const { status, chat } = api.ai;
+    let onDelta, resolveStream;
+    api.ai.status = async () => ({ enabled: true, features: { summarize: true } });
+    api.ai.chat = (_messages, options) => {
+      onDelta = options.onDelta;
+      return new Promise(resolve => { resolveStream = resolve; });
+    };
+    try {
+      await React.act(async () => root.render(null));
+      await open('t1');
+      const bodyText = () => document.querySelector('.material-message-body .msg-card').textContent;
+      await React.act(async () => document.querySelector('.material-body-translation-controls button').click());
+      const reply = '["First part", "https://invalid.example"]';
+      await React.act(async () => { onDelta(reply); await new Promise(resolve => setTimeout(resolve, 24)); });
+      assert.match(bodyText(), /First part/);
+      assert.match(bodyText(), /in it/);
+      assert.doesNotMatch(bodyText(), /invalid.example/);
+      await React.act(async () => resolveStream(reply));
+      assert.match(bodyText(), /Plain text with/);
+      assert.equal(document.querySelector('.material-body-translation-controls [role=alert]').textContent, 'message.translationFailed');
+      assert.equal(translationRows.size, 0);
+    } finally {
+      await React.act(async () => root.render(null));
+      Object.assign(api.ai, { status, chat });
+    }
+  });
+
   test('restores each saved translation and last choice in a fresh reader without AI', async () => {
     const { status, chat } = api.ai;
     let calls = 0;
@@ -911,7 +1013,7 @@ describe('message body rendering', () => {
       await React.act(async () => root.render(null));
       await open('h1');
       await React.act(async () => button('message.translateBody').click());
-      assert.equal(htmlText(), 'Hello from HTML');
+      assert.equal(htmlText(), 'Translation 1');
       assert.match(controls().querySelector('[role="alert"]').textContent, /message.translationSyncFailed/);
       assert.equal(calls, 1);
 
