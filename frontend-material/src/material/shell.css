@@ -285,6 +285,7 @@ html[lang=ko] :is(.md-button, .nav-item, .admin-tab) { word-break: keep-all; }
 }
 @media (max-width: 839px) {
   .material-list-toolbar { padding-inline: 8px; gap: 4px; }
+  .material-drawer > .material-compose-slot { padding: 12px 0 4px !important; }
   .material-reader-content { padding: 16px !important; }
   .material-message-body > .msg-notice,
   .material-message-body > .material-body-translation-controls { margin-inline: 16px; }
