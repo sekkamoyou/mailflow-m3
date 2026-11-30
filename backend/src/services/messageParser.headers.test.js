@@ -308,3 +308,21 @@ describe('raw 8-bit header bytes (#454)', () => {
     expect(parsed.from).toBe('"Jörgen" <j@example.com>');
   });
 });
+
+describe('Korean sender names', () => {
+  it('decodes a CP949 encoded-word with a wrong UTF-8 label', () => {
+    expect(decodeMimeWords('=?utf-8?Q?=C7=D1=B1=DB?=')).toBe('한글');
+  });
+
+  it('keeps a valid envelope name and accepts recovery only for the same address', async () => {
+    const headers = Buffer.concat([
+      Buffer.from('From:\r\n "'),
+      Buffer.from('c7d1b1db', 'hex'),
+      Buffer.from('" <news@example.test>\r\n'),
+    ]);
+    const parse = (name, address) => parseMessage({ headers, envelope: { from: [{ name, address }] } });
+    expect((await parse('\uFFFD\uFFFD', 'NEWS@example.test')).fromName).toBe('한글');
+    expect((await parse('Original', 'news@example.test')).fromName).toBe('Original');
+    expect((await parse('\uFFFD\uFFFD', 'other@example.test')).fromName).toBe('\uFFFD\uFFFD');
+  });
+});

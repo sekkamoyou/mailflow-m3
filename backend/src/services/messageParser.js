@@ -1,4 +1,5 @@
 import { Parser } from 'htmlparser2';
+import { decodeMailCharset, decodeMailText } from '../utils/mailEncoding.js';
 
 // Regex matching invisible / zero-width / filler Unicode chars used by email marketers
 // as "preheader killers" to prevent snippet text from leaking into mail-client previews.
@@ -249,55 +250,13 @@ function findSnippetPart(structure) {
       part: structure.part || '1',
       type,
       encoding: (structure.encoding || '').toLowerCase(),
-      charset: structure.parameters?.charset || 'utf-8',
+      charset: structure.parameters?.charset,
       htmlFallback: undefined,
     };
   }
   return null;
 }
 
-// Decode a body part Buffer using the given transfer encoding and charset.
-// Mirrors the same function in imapManager.js — kept local to avoid a
-// circular import (messageParser is imported by imapManager).
-function decodeBodyPart(buf, encoding, charset) {
-  const enc = (encoding || '').toLowerCase();
-  let cs = (charset || 'utf-8').toLowerCase().trim().replace(/^['"]|['"]$/g, '');
-  if (!cs || cs === 'us-ascii' || cs === 'ascii') cs = 'utf-8';
-
-  let rawBytes;
-  if (enc === 'base64') {
-    const b64 = buf.toString('ascii').replace(/\s/g, '');
-    try { rawBytes = Buffer.from(b64, 'base64'); } catch { rawBytes = buf; }
-  } else if (enc === 'quoted-printable') {
-    const cleaned = buf.toString('ascii').replace(/=\r\n/g, '').replace(/=\n/g, '');
-    const bytes = [];
-    let i = 0;
-    while (i < cleaned.length) {
-      if (cleaned[i] === '=' && i + 2 < cleaned.length) {
-        const hex = cleaned.slice(i + 1, i + 3);
-        if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
-          bytes.push(parseInt(hex, 16));
-          i += 3;
-          continue;
-        }
-      }
-      bytes.push(cleaned.charCodeAt(i) & 0xFF);
-      i++;
-    }
-    rawBytes = Buffer.from(bytes);
-  } else {
-    rawBytes = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
-  }
-
-  try {
-    return new TextDecoder(cs, { fatal: false }).decode(rawBytes);
-  } catch {
-    return rawBytes.toString('utf8');
-  }
-}
-
-// Parse a raw header Buffer (from imapflow's `headers: true`) into a plain object.
-// Header names are lowercased. Multiple values for the same header are joined with '\n'.
 // Decode RFC 2047 MIME encoded-words (=?charset?Q/B?text?=) in a header string.
 // Adjacent encoded words separated only by whitespace are joined per RFC 2047 §6.2.
 export function decodeMimeWords(str) {
@@ -317,25 +276,9 @@ export function decodeMimeWords(str) {
         )
         : Buffer.from(text, 'base64');
       // An encoded-word's charset may carry a language tag: =?utf-8*en?Q?...?= (RFC 2231 §5).
-      return decodeEncodedWordBytes(bytes, String(charset).split('*')[0]);
+      return decodeMailCharset(bytes, charset.split('*')[0], WINDOWS_1252_DECODER || undefined);
     } catch { return match; }
   });
-}
-
-// An RFC 2047 encoded-word names its own charset, and that charset is frequently not UTF-8:
-// ISO-8859-1 and windows-1252 are still common from older mailers, and Scandinavian and
-// Central European senders hit them constantly. Decoding those bytes as UTF-8 turns every
-// non-ASCII character into U+FFFD, which is what #454 reported.
-function decodeEncodedWordBytes(bytes, charset) {
-  const label = String(charset || '').trim().toLowerCase() || 'utf-8';
-  try {
-    return new TextDecoder(label).decode(bytes);
-  } catch {
-    // An unknown or bogus label (x-unknown, unknown-8bit, a plain typo). Same policy as raw
-    // header bytes: prefer UTF-8, fall back to windows-1252 only when UTF-8 comes back
-    // damaged, so this degrades to wrong-but-readable rather than to U+FFFD.
-    return decodeBytesPreferUtf8(bytes);
-  }
 }
 
 // Reused rather than constructed per call: parseRawHeaders runs for every message during
@@ -354,15 +297,6 @@ const WINDOWS_1252_DECODER = (() => {
 })();
 const REPLACEMENT_CHAR = '\uFFFD';
 
-// Prefer UTF-8, and only reinterpret as windows-1252 when UTF-8 comes back damaged. Every
-// byte is representable in windows-1252, so this degrades to wrong-but-readable rather than
-// to a row of U+FFFD.
-function decodeBytesPreferUtf8(bytes) {
-  const utf8 = UTF8_DECODER.decode(bytes);
-  if (!utf8.includes(REPLACEMENT_CHAR) || !WINDOWS_1252_DECODER) return utf8;
-  return WINDOWS_1252_DECODER.decode(bytes);
-}
-
 // Header bytes are meant to be ASCII, with anything else carried in RFC 2047 encoded-words.
 // Plenty of senders ignore that and put raw 8-bit bytes in a Subject or a display name.
 // Decoding those as UTF-8 destroys them before encoded-word decoding ever runs, producing
@@ -376,9 +310,16 @@ function decodeBytesPreferUtf8(bytes) {
 function decodeHeaderBytes(buf) {
   const out = [];
   let start = 0;
+  let fromHeader = false;
   for (let i = 0; i <= buf.length; i++) {
     if (i !== buf.length && buf[i] !== 0x0A) continue;
-    out.push(decodeBytesPreferUtf8(buf.subarray(start, i)));
+    const line = buf.subarray(start, i);
+    if (line[0] !== 0x20 && line[0] !== 0x09) {
+      fromHeader = line.subarray(0, 5).toString('ascii').toLowerCase() === 'from:';
+    }
+    const decoded = fromHeader ? decodeMailCharset(line) : UTF8_DECODER.decode(line);
+    out.push(decoded.includes(REPLACEMENT_CHAR) && WINDOWS_1252_DECODER
+      ? WINDOWS_1252_DECODER.decode(line) : decoded);
     if (i < buf.length) out.push('\n');
     start = i + 1;
   }
@@ -806,7 +747,13 @@ export async function parseMessage(msg) {
   // that's not what the library actually emits. Fall back to the legacy form too.
   const fromEmail = fromAddr.address
     || (fromAddr.mailbox && fromAddr.host ? `${fromAddr.mailbox}@${fromAddr.host}` : '');
-  const fromName = fromAddr.name || fromAddr.mailbox || fromEmail.split('@')[0] || '';
+  const parsedHeaders = parseHeadersInput(msg.headers);
+  let fromName = fromAddr.name || fromAddr.mailbox || fromEmail.split('@')[0] || '';
+  if (fromName.includes(REPLACEMENT_CHAR) && parsedHeaders.from) {
+    const mailbox = parseMailboxList(parsedHeaders.from.split('\n')[0])
+      .find(entry => entry.email === fromEmail.toLowerCase());
+    if (mailbox?.name && !mailbox.name.includes(REPLACEMENT_CHAR)) fromName = mailbox.name;
+  }
 
   // RFC 5322 Sender / IMAP ENVELOPE sender (entry[3]): the mailbox that actually submitted the
   // message. Servers default ENVELOPE sender to From when the Sender header is absent, so only
@@ -833,13 +780,13 @@ export async function parseMessage(msg) {
 
     let rawBuf = null;
     let encoding = '';
-    let charset = 'utf-8';
+    let charset;
     let isHtml = false;
 
     if (partInfo && msg.bodyParts.has(partInfo.part)) {
       rawBuf = msg.bodyParts.get(partInfo.part);
       encoding = partInfo.encoding;
-      charset = partInfo.charset || 'utf-8';
+      charset = partInfo.charset;
       isHtml = partInfo.type === 'text/html';
     } else {
       // Fallback: grab the first available part (may be wrong for multipart)
@@ -851,14 +798,14 @@ export async function parseMessage(msg) {
 
     if (rawBuf) {
       try {
-        const text = decodeBodyPart(rawBuf, encoding, charset);
+        const text = decodeMailText(rawBuf, encoding, charset);
         let htmlFallbackText;
         if (!isHtml && partInfo?.htmlFallback && msg.bodyParts.has(partInfo.htmlFallback.part)) {
           const fallback = partInfo.htmlFallback;
-          htmlFallbackText = decodeBodyPart(
+          htmlFallbackText = decodeMailText(
             msg.bodyParts.get(fallback.part),
             fallback.encoding,
-            fallback.charset || 'utf-8'
+            fallback.charset
           );
         }
         // Route through the canonical snippet builders so sync-time snippets get
@@ -874,10 +821,9 @@ export async function parseMessage(msg) {
     hasAttachments = detectAttachments(msg.bodyStructure);
   }
 
-  const parsedHeaders = parseHeadersInput(msg.headers);
   // Alias-forwarding services (#475): the original sender is derived, sender-controlled text, so
   // it is kept apart from From and shown as a separate, labelled line -- never in place of From.
-  const forwarded = detectAliasForwarder({ fromEmail, fromName: fromAddr.name, headers: parsedHeaders });
+  const forwarded = detectAliasForwarder({ fromEmail, fromName, headers: parsedHeaders });
   const hasForwardedFrom = !!forwarded?.originalEmail;
   const references = (() => {
     if (msg.headers && typeof msg.headers.get === 'function') return msg.headers.get('references') || null;

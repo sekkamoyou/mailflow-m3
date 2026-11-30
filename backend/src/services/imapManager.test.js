@@ -7621,6 +7621,58 @@ describe('the commands a body fetch sends', () => {
     expect(commands).toEqual(['BODYSTRUCTURE', '1', '2']);
   });
 
+  it.each([
+    { charset: undefined, encoding: 'quoted-printabl', type: 'text/html' },
+    { charset: undefined, encoding: 'quoted-printabl', type: 'text/plain' },
+    { charset: 'utf-8', encoding: '8bit', type: 'text/html' },
+    { charset: 'x-unknown', encoding: 'quoted-printable', type: 'text/plain' },
+    { charset: 'cp949', encoding: 'base64', type: 'text/plain' },
+  ])('decodes legacy Korean mail from source ($charset, $encoding, $type)', async ({ charset, encoding, type }) => {
+    const { parseMessage: parseFromSource } = await vi.importActual('./messageParser.js');
+    const korean = Buffer.from('bec8b3e7c7cfbcbcbfe42e208c63b9e6b0a2c7cf', 'hex');
+    const name = Buffer.from('c7d1b1db20b9dfbdc5c0da', 'hex');
+    const expected = '안녕하세요. 똠방각하';
+    const html = type === 'text/html';
+    let payload = html ? Buffer.concat([Buffer.from('<p>'), korean, Buffer.from('</p>')]) : korean;
+    if (encoding === 'quoted-printable' || (encoding === 'quoted-printabl' && !html)) {
+      payload = Buffer.from(Array.from(payload, byte => '=' + byte.toString(16).padStart(2, '0')).join(''));
+    } else if (encoding === 'base64') {
+      payload = Buffer.from(payload.toString('base64'));
+    }
+
+    const address = 'news@example.test';
+    const bodyStructure = { part: '1', type, encoding, parameters: charset ? { charset } : {} };
+    const damagedCache = { from_name: name.toString('utf8'), snippet: korean.toString('utf8') };
+    expect(damagedCache.from_name).toContain('\uFFFD');
+    expect(damagedCache.snippet).toContain('\uFFFD');
+    const msg = {
+      envelope: { from: [{ name: damagedCache.from_name, address }] },
+      headers: Buffer.concat([Buffer.from('From: "'), name, Buffer.from('" <' + address + '>\r\n')]),
+      bodyStructure,
+      bodyParts: new Map([['1', payload]]),
+    };
+    expect(await parseFromSource(msg)).toMatchObject({
+      fromName: '한글 발신자', fromEmail: address, snippet: expected,
+    });
+    const { mgr, account, commands } = serve('imap.gmail.com', bodyStructure, { '1': payload });
+    const body = await mgr.fetchMessageBody(account, 42, 'INBOX');
+    expect(body).toMatchObject(html ? { html: '<p>' + expected + '</p>' } : { text: expected });
+    expect(commands).toEqual(['BODYSTRUCTURE', '1']);
+  });
+
+  it.each([
+    ['utf-8', Buffer.from('정상 UTF-8 메일'), '정상 UTF-8 메일'],
+    ['windows-1252', Buffer.from('Caf\xe9', 'latin1'), 'Café'],
+  ])('keeps correctly declared %s mail intact', async (charset, payload, expected) => {
+    const { parseMessage: parseFromSource } = await vi.importActual('./messageParser.js');
+    const bodyStructure = { part: '1', type: 'text/plain', encoding: '8bit', parameters: { charset } };
+    const parts = { '1': payload };
+    const parsed = await parseFromSource({ bodyStructure, bodyParts: new Map(Object.entries(parts)) });
+    expect(parsed.snippet).toBe(expected);
+    const { mgr, account } = serve('imap.gmail.com', bodyStructure, parts);
+    expect((await mgr.fetchMessageBody(account, 42, 'INBOX')).text).toBe(expected);
+  });
+
   it('fetches a single-part message in two commands', async () => {
     const { mgr, account, commands } = serve('imap.gmail.com', { part: '1', type: 'text/plain', encoding: '7bit', parameters: { charset: 'utf-8' } }, { '1': 'just text' });
     expect((await mgr.fetchMessageBody(account, 42, 'INBOX')).text).toBe('just text');

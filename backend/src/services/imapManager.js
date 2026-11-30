@@ -14,6 +14,7 @@ import { refreshMicrosoftToken, refreshGoogleToken } from '../routes/oauth.js';
 import { classifyAccountError, clearRefreshFailure, noteFreshToken, noteRefreshFailure, refreshFailureFor } from './accountErrorCode.js';
 import { sanitizeEmail } from './emailSanitizer.js';
 import { settleCids } from '../utils/cidRefs.js';
+import { decodeMailText, decodeQuotedPrintableToBuffer } from '../utils/mailEncoding.js';
 import { logger } from './logger.js';
 import { recordBroadcast, recordWarning, recordSyncSignal } from './diagnosticsRing.js';
 import { decrypt } from './encryption.js';
@@ -692,6 +693,7 @@ export function extractBodyFromMsg(msg) {
       part: msg.bodyStructure.part || '1',
       type: (rootType === 'text/html' || rootType === 'text/plain') ? rootType : 'text/plain',
       encoding: msg.bodyStructure.encoding || '',
+      charset: msg.bodyStructure.parameters?.charset,
     });
   }
   let html = null, text = null;
@@ -712,56 +714,6 @@ export function extractBodyFromMsg(msg) {
     && (results.imageCandidates || []).some(c => c.needsLocation && !c.adopted)
     && hasUnresolvedImageUrl(html);
   return { html, text, attachments: results.attachments, deferred };
-}
-
-// Decode a MIME body part from its raw Buffer.
-//
-// encoding: transfer encoding (quoted-printable, base64, 7bit, 8bit, binary)
-// charset:  character set from Content-Type (utf-8, windows-1252, iso-8859-1, …)
-//
-// Key invariant: we work with Buffers of raw bytes until the very last step so
-// that multi-byte sequences (e.g. =E2=80=94 → em-dash in UTF-8) are reassembled
-// correctly before being interpreted as any character set.
-function decodeQuotedPrintableToBuffer(input) {
-  const qpStr = Buffer.isBuffer(input) ? input.toString('ascii') : String(input || '');
-  const cleaned = qpStr.replace(/=\r\n/g, '').replace(/=\n/g, '');
-  const bytes = [];
-  let i = 0;
-  while (i < cleaned.length) {
-    if (cleaned[i] === '=' && i + 2 < cleaned.length) {
-      const hex = cleaned.slice(i + 1, i + 3);
-      if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
-        bytes.push(parseInt(hex, 16));
-        i += 3;
-        continue;
-      }
-    }
-    bytes.push(cleaned.charCodeAt(i) & 0xFF);
-    i++;
-  }
-  return Buffer.from(bytes);
-}
-
-function decodeBytes(rawBytes, charset) {
-  let cs = (charset || 'utf-8').toLowerCase().trim().replace(/^['"]|['"]$/g, '');
-  if (!cs || cs === 'us-ascii' || cs === 'ascii') cs = 'utf-8'; // ASCII ⊂ UTF-8
-  try {
-    return new TextDecoder(cs, { fatal: false }).decode(rawBytes);
-  } catch {
-    return rawBytes.toString('utf8'); // unknown charset — best effort
-  }
-}
-
-function decodeTransferPayload(payload, encoding, charset) {
-  const enc = (encoding || '').toLowerCase();
-  if (enc === 'base64') {
-    const b64 = String(payload || '').replace(/\s/g, '');
-    try { return decodeBytes(Buffer.from(b64, 'base64'), charset); } catch { /* fall through */ }
-  }
-  if (enc === 'quoted-printable') {
-    return decodeBytes(decodeQuotedPrintableToBuffer(payload), charset);
-  }
-  return decodeBytes(Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload || ''), 'utf8'), charset);
 }
 
 function parseMimeHeaders(headerBlock) {
@@ -808,34 +760,15 @@ function unwrapEmbeddedMimeText(decoded, depth = 0) {
       || 'utf-8';
     candidates.push({
       type,
-      text: decodeTransferPayload(payload, headers['content-transfer-encoding'] || '', charset),
+      text: decodeMailText(payload, headers['content-transfer-encoding'], charset),
     });
   }
   const best = candidates.find(p => p.type === 'text/html') || candidates.find(p => p.type === 'text/plain');
   return best ? unwrapEmbeddedMimeText(best.text, depth + 1) : decoded;
 }
 
-// Decode a MIME body part from its raw Buffer.
-//
-// encoding: transfer encoding (quoted-printable, base64, 7bit, 8bit, binary)
-// charset:  character set from Content-Type (utf-8, windows-1252, iso-8859-1, …)
-//
-// Key invariant: we work with Buffers of raw bytes until the very last step so
-// that multi-byte sequences (e.g. =E2=80=94 → em-dash in UTF-8) are reassembled
-// correctly before being interpreted as any character set.
 function decodeBody(buf, encoding, charset) {
-  const enc = (encoding || '').toLowerCase();
-  let rawBytes;
-  if (enc === 'base64') {
-    const b64 = (Buffer.isBuffer(buf) ? buf : Buffer.from(buf)).toString('ascii').replace(/\s/g, '');
-    try { rawBytes = Buffer.from(b64, 'base64'); } catch { rawBytes = buf; }
-  } else if (enc === 'quoted-printable') {
-    rawBytes = decodeQuotedPrintableToBuffer(buf);
-  } else {
-    rawBytes = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
-  }
-
-  return unwrapEmbeddedMimeText(decodeBytes(rawBytes, charset));
+  return unwrapEmbeddedMimeText(decodeMailText(buf, encoding, charset));
 }
 
 function looksLikeTextPayload(buf) {
