@@ -166,11 +166,20 @@ export default function MailApp() {
   const singleView = isMobile || listFirst;
   const scheduledView = selectedAccountId === null && selectedFolder === SCHEDULED_VIEW;
   const previousMessage = useRef(selectedMessageId);
+  const deepLinkedMessage = useRef(null);
   useLayoutEffect(() => {
     const previous = previousMessage.current;
+    if (previous === selectedMessageId) return;
     previousMessage.current = selectedMessageId;
-    if (!singleView || showContacts || previous === selectedMessageId) return;
+    const fromDeepLink = selectedMessageId && deepLinkedMessage.current === selectedMessageId;
+    deepLinkedMessage.current = null;
+    if (showContacts) return;
     const workspace = workspaceRef.current;
+    if (fromDeepLink) {
+      workspace?.querySelector('[data-reader-focus]')?.focus({ preventScroll: true });
+      return;
+    }
+    if (!singleView) return;
     if (!previous && selectedMessageId) {
       workspace?.querySelector('[data-reader-back]')?.focus({ preventScroll: true });
     } else if (previous && !selectedMessageId) {
@@ -313,6 +322,7 @@ export default function MailApp() {
         // here keeps it available to MessagePane even after the message list loads
         // a different folder's page (which would evict it from the main array).
         useStore.getState().setThreadMessages(`__dl_${msg.id}`, [msg]);
+        if (useStore.getState().selectedMessageId !== msg.id) deepLinkedMessage.current = msg.id;
         setSelectedMessage(msg.id);
         // The deep-link opens the message directly, bypassing the list/pane
         // selectAndMarkRead — so mark it read here too. Mirrors that logic exactly,

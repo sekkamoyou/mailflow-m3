@@ -21,7 +21,7 @@ import { transform } from 'sucrase';
 const STUBS = {
   '/components/Sidebar.jsx': 'import React from "react"; export default function Sidebar({ expandedRail }) { return React.createElement("div", { "data-expanded-rail": expandedRail ? "true" : undefined }); }',
   '/components/MessageList.jsx': 'import React from "react"; export default function MessageList() { return React.createElement("div", { "data-list-stub": "" }); }',
-  '/components/ReadingPane.jsx': 'import React from "react"; export default function ReadingPane() { return React.createElement("div", { "data-reader-stub": "" }); }',
+  '/components/ReadingPane.jsx': 'import React from "react"; export default function ReadingPane() { return React.createElement("div", { "data-reader-stub": "", "data-reader-focus": "", tabIndex: -1 }, React.createElement("button", { "data-reader-back": "" })); }',
   '/components/NotificationToasts.jsx': 'export default function NotificationToasts() { return null; }',
   '/components/CommandPalette.jsx': 'export default function CommandPalette() { return null; }',
   '/components/ComposeModal.jsx': 'export default function ComposeModal() { return null; }',
@@ -215,6 +215,29 @@ test('desktop List first keeps the list mounted and returns with Back or Escape 
   } finally {
     history.back = back;
     await React.act(async () => useStore.setState({ layout: previousLayout, selectedMessageId: null }));
+  }
+});
+
+test('a notification deep link focuses the reading area and keyboard selection still focuses Back', async () => {
+  const originalURL = window.location.href;
+  const originalState = history.state;
+  const { layout: originalLayout, markReadBehavior } = useStore.getState();
+  const resolve = api.resolveMessage;
+  try {
+    await React.act(async () => root.render(null));
+    useStore.setState({ layout: 'list', selectedMessageId: null, showContacts: false, markReadBehavior: 'manual' });
+    api.resolveMessage = async (id) => ({ id, subject: 'Sample notification' });
+    history.replaceState(null, '', '/?m=sample-notification');
+    await React.act(async () => root.render(React.createElement(MailApp)));
+    assert.equal(useStore.getState().selectedMessageId, 'sample-notification');
+    assert.equal(document.activeElement, document.querySelector('[data-reader-focus]'));
+    await React.act(async () => useStore.getState().setSelectedMessage(null));
+    await React.act(async () => useStore.getState().setSelectedMessage('from-list'));
+    assert.equal(document.activeElement, document.querySelector('[data-reader-back]'));
+  } finally {
+    api.resolveMessage = resolve;
+    history.replaceState(originalState, '', originalURL);
+    await React.act(async () => useStore.setState({ layout: originalLayout, markReadBehavior, selectedMessageId: null }));
   }
 });
 

@@ -1,4 +1,5 @@
 import { useRef } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useStore } from '../store/index.js';
 import { resolveConversationMode } from '../utils/conversationMode.js';
 import { resolveConversationSelection, shouldUseConversationPane } from '../utils/conversation.js';
@@ -16,6 +17,7 @@ import MessagePane from './MessagePane.jsx';
 //
 // Design from #317 by YunQue0912.
 export default function ReadingPane() {
+  const { t } = useTranslation();
   const conversationMode = useStore(s => s.conversationMode);
   const selectedMessageId = useStore(s => s.selectedMessageId);
   const messages = useStore(s => s.messages);
@@ -78,7 +80,8 @@ export default function ReadingPane() {
       openedFromRow={listed}
     />
   );
-  return <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, height: '100%', minHeight: 0 }}>
+  return <div data-reader-focus="" tabIndex={-1} role="region" aria-label={selected?.subject?.trim() || t('common.noSubject')}
+    style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, height: '100%', minHeight: 0 }}>
     {selectedFolder?.toUpperCase() === 'INBOX' && (replyDraft?.exists || replyDraft?.error) && <div style={{ flexShrink: 0, padding: '4px 12px' }}><ReplyDraftIndicator message={selected} /></div>}
     <div style={{ display: 'flex', flex: 1, minWidth: 0, minHeight: 0 }}>{pane}</div>
   </div>;

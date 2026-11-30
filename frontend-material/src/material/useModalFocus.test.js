@@ -19,9 +19,9 @@ afterEach(async () => {
 });
 let root;
 
-function Harness() {
+function Harness({ focusPanel } = {}) {
   const [open, setOpen] = useState(false);
-  const panelRef = useModalFocus({ enabled: open, onEscape: () => setOpen(false) });
+  const panelRef = useModalFocus({ enabled: open, onEscape: () => setOpen(false), focusPanel });
   return React.createElement(React.Fragment, null,
     React.createElement('button', { id: 'opener', onClick: () => setOpen(true) }, 'Open'),
     open && React.createElement('section', { ref: panelRef, role: 'dialog', 'aria-modal': 'true' },
@@ -55,6 +55,22 @@ test('focus enters the panel, Tab wraps, Escape restores the opener', async () =
   await key(first, 'Escape');
   assert.ok((doc.querySelector('[role="dialog"]')) === (null), "DOM identity: doc.querySelector('[role=\"dialog\"]') === null");
   assert.ok((doc.activeElement) === (opener), "DOM identity: doc.activeElement === opener");
+});
+
+test('a panel can receive initial focus and still keeps Tab and focus restoration', async () => {
+  await mount(() => React.createElement(Harness, { focusPanel: true }));
+  const opener = doc.getElementById('opener');
+  opener.focus();
+  await React.act(async () => opener.click());
+  const panel = doc.querySelector('[role="dialog"]');
+  assert.equal(doc.activeElement, panel);
+  assert.equal(panel.tabIndex, -1);
+  await key(panel, 'Tab');
+  assert.equal(doc.activeElement.id, 'first');
+  await key(panel, 'Tab', true);
+  assert.equal(doc.activeElement.id, 'last');
+  await key(panel, 'Escape');
+  assert.equal(doc.activeElement, opener);
 });
 
 test('nested panels trap only the top panel and restore focus into its parent', async () => {

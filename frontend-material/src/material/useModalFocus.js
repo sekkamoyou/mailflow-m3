@@ -51,7 +51,7 @@ function focusableIn(panel) {
 }
 
 /** Keep keyboard focus in one open modal. Return value is the panel ref to attach. */
-export function useModalFocus({ enabled = true, onEscape, initialFocusRef, returnFocusRef } = {}) {
+export function useModalFocus({ enabled = true, onEscape, initialFocusRef, returnFocusRef, focusPanel = false } = {}) {
   const [panel, setPanel] = useState(null);
   const previousPanel = useRef(null);
   const opener = useRef(null);
@@ -86,16 +86,15 @@ export function useModalFocus({ enabled = true, onEscape, initialFocusRef, retur
     }
 
     // Preserve autofocus or a control that already received focus during mounting.
-    let addedPanelTabindex = false;
-    if (!panel.contains(doc.activeElement)) {
-      const preferred = initialFocusRefRef.current?.current
-        || panel.querySelector('[autofocus], [data-autofocus]')
-        || focusableIn(panel)[0]
-        || panel;
-      addedPanelTabindex = preferred === panel && !panel.hasAttribute('tabindex');
-      if (addedPanelTabindex) panel.setAttribute('tabindex', '-1');
-      preferred.focus?.({ preventScroll: true });
-    }
+    const preferred = focusPanel ? panel : (
+      initialFocusRefRef.current?.current
+      || panel.querySelector('[autofocus], [data-autofocus]')
+      || focusableIn(panel)[0]
+      || panel
+    );
+    const addedPanelTabindex = preferred === panel && !panel.hasAttribute('tabindex');
+    if (addedPanelTabindex) panel.setAttribute('tabindex', '-1');
+    if (!panel.contains(doc.activeElement)) preferred.focus?.({ preventScroll: true });
 
     const onKeyDown = event => {
       if (event.defaultPrevented || modalStack.at(-1) !== record) return;
@@ -117,7 +116,10 @@ export function useModalFocus({ enabled = true, onEscape, initialFocusRef, retur
       const first = controls[0];
       const last = controls.at(-1);
       const active = doc.activeElement;
-      if (event.shiftKey && (active === first || !panel.contains(active))) {
+      if (active === panel) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      } else if (event.shiftKey && (active === first || !panel.contains(active))) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && (active === last || !panel.contains(active))) {
@@ -153,7 +155,7 @@ export function useModalFocus({ enabled = true, onEscape, initialFocusRef, retur
         (focusableIn(next.panel)[0] || next.panel).focus({ preventScroll: true });
       }
     };
-  }, [enabled, panel, returnFocusRef]);
+  }, [enabled, panel, returnFocusRef, focusPanel]);
 
   return panelRef;
 }

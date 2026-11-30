@@ -8623,7 +8623,7 @@ function SearchResultsView({ results, query, onNavigate, t }) {
 export default function AdminPanel() {
   const { t } = useTranslation();
   const { setShowAdmin, adminTab, setAdminTab, user, fontSize } = useStore();
-  const materialDialogRef = useModalFocus({ onEscape: () => setShowAdmin(false) });
+  const materialDialogRef = useModalFocus({ onEscape: () => setShowAdmin(false), focusPanel: true });
   const isMobile = useMobile();
   const visibleTabs = TABS.filter(tab => (!tab.adminOnly || user?.isAdmin) && (!tab.mobileHidden || !isMobile));
 

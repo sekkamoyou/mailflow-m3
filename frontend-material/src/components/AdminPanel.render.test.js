@@ -151,6 +151,7 @@ test('changing UI scale keeps the focused slider in view', async () => {
     const slider = document.querySelector('input[type=range][aria-label="admin.appearance.fontSize"]');
     const scrolls = [];
     slider.scrollIntoView = options => scrolls.push(options);
+    document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
     slider.focus();
     await React.act(async () => useStore.setState({ fontSize: 130 }));
     assert.equal(document.activeElement, slider);
