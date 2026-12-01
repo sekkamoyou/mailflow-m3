@@ -131,6 +131,15 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
   // itself, and blocking, allowing images or making a rule from it uses its own sender.
   const message = useMemo(() => rowOwnMessage(listedMessage), [listedMessage]);
 
+  const readerWasOpen = useRef(false);
+  const readerOpen = Boolean(message);
+  useLayoutEffect(() => {
+    const pane = paneRef.current;
+    if (isMobile && readerOpen && !readerWasOpen.current) pane?.setAttribute('data-entering', '');
+    if (!isMobile) pane?.removeAttribute('data-entering');
+    readerWasOpen.current = readerOpen;
+  }, [isMobile, readerOpen]);
+
   useMessageMetadata(message ? [message] : []);
 
   useEffect(() => {
@@ -1315,10 +1324,12 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
     <div
       ref={paneRef}
       className="material-reader"
+      onAnimationEnd={event => {
+        if (event.target === event.currentTarget) event.currentTarget.removeAttribute('data-entering');
+      }}
       style={{
         flex: 1, display: 'flex', flexDirection: 'column',
         overflow: 'hidden', background: 'var(--bg-primary)',
-        animation: isMobile ? 'md-reader-enter var(--md-sys-motion-fast-spatial-standard)' : 'none',
       }}
     >
 

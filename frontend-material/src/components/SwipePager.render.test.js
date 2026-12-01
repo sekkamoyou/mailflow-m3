@@ -85,6 +85,25 @@ async function pager(onNavigate, extra = {}) {
 }
 const event = (el, type) => el.dispatchEvent(new dom.window.Event(type, { bubbles: true }));
 
+test('enabling and disabling swipes preserves the current body frame and scroll container', async () => {
+  const render = enabled => React.act(async () => root.render(React.createElement(SwipePager, {
+    enabled, prev: rows[0], next: rows[2], navKey: 'B',
+  }, React.createElement('div', { 'data-current-scroller': '' },
+    React.createElement('iframe', { title: 'Body B', srcDoc: '<p>Current B</p>' })))));
+  await render(false);
+  const scroller = document.querySelector('[data-current-scroller]');
+  const frame = scroller.firstElementChild;
+  scroller.scrollTop = 320;
+
+  for (const enabled of [true, false]) {
+    await render(enabled);
+    assert.equal(Boolean(document.querySelector('[data-swipe-pager]')), enabled);
+    assert.equal(document.querySelector('[data-current-scroller]'), scroller);
+    assert.equal(document.querySelector('iframe[title="Body B"]'), frame);
+    assert.equal(scroller.scrollTop, 320);
+  }
+});
+
 test('native scroll does not select a neighbor while a finger is held at its page edge', async () => {
   const moved = [];
   const el = await pager(dir => { moved.push(dir); return true; });

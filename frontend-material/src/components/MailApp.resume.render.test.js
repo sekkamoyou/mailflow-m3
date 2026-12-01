@@ -74,7 +74,11 @@ Object.assign(globalThis, {
   getComputedStyle: dom.window.getComputedStyle,
   IS_REACT_ACT_ENVIRONMENT: true,
 });
-dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+const mobileQuery = new dom.window.EventTarget();
+mobileQuery.matches = false;
+dom.window.matchMedia = query => query === '(max-width: 839px)' ? mobileQuery : {
+  matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {},
+};
 globalThis.matchMedia = dom.window.matchMedia;
 globalThis.__VITE_ENV__ = { MODE: 'test', DEV: false, PROD: true };
 globalThis.fetch = async () => ({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({}), text: async () => '{}' });
@@ -176,6 +180,39 @@ test('mobile has no bottom navigation or rail, and desktop keeps its folder navi
     assert.equal(Boolean(document.querySelector('#material-folder-pane [data-expanded-rail=true]')), true);
     assert.equal(Boolean(document.querySelector('.material-app-header [aria-controls=material-folder-pane]')), true);
   } finally { Object.defineProperty(window, 'innerWidth', { configurable: true, value: width }); }
+});
+
+test('switching between split and mobile keeps the active reader and its list mounted', async () => {
+  const { layout, selectedMessageId } = useStore.getState();
+  const originalWidth = window.innerWidth;
+  const resize = width => React.act(async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+    mobileQuery.matches = width < 840;
+    mobileQuery.dispatchEvent(Object.assign(new dom.window.Event('change'), { matches: mobileQuery.matches }));
+  });
+
+  try {
+    await React.act(async () => useStore.setState({ layout: 'comfortable', selectedMessageId: 'fold-message' }));
+    await resize(934);
+    const reader = document.querySelector('[data-reader-stub]');
+    const list = document.querySelector('[data-list-stub]');
+    assert.equal(reader.parentElement.style.display, 'contents');
+
+    await resize(416);
+    assert.equal(reader.parentElement.style.display, 'flex');
+    assert.equal(list.parentElement.style.display, 'none');
+    assert.equal(document.querySelector('[data-reader-stub]'), reader);
+    assert.equal(document.querySelector('[data-list-stub]'), list);
+
+    await resize(934);
+    assert.equal(reader.parentElement.style.display, 'contents');
+    assert.equal(document.querySelector('[data-reader-stub]'), reader);
+    assert.equal(document.querySelector('[data-list-stub]'), list);
+    assert.equal(useStore.getState().selectedMessageId, 'fold-message');
+  } finally {
+    await resize(originalWidth);
+    await React.act(async () => useStore.setState({ layout, selectedMessageId }));
+  }
 });
 
 test('desktop List first keeps the list mounted and returns with Back or Escape without consuming dialog Escape', async () => {

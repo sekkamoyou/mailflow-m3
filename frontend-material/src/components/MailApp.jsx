@@ -209,7 +209,7 @@ export default function MailApp() {
   const sidebarDialogRef = useModalFocus({ enabled: sidebarOverlay, onEscape: () => setRightSidebarOverlayOpen(false) });
   useLayoutEffect(() => {
     const content = mailContentRef.current;
-    if (!content || typeof ResizeObserver === 'undefined') return;
+    if (isMobile || !content || typeof ResizeObserver === 'undefined') return;
     const list = content.querySelector('#material-mail-list');
     const measure = () => {
       if (!content.clientWidth) return;
@@ -901,16 +901,6 @@ export default function MailApp() {
           >
             <Sidebar />
           </div>
-          {/* Keep all three mounted so scroll/state survive navigation. */}
-          <div style={{ flex: 1, overflow: 'hidden', height: '100%', display: showContacts ? 'flex' : 'none' }}>
-            <Suspense fallback={lazyFallback}><ContactsPage /></Suspense>
-          </div>
-          <div style={{ flex: 1, display: !showContacts && !selectedMessageId ? 'flex' : 'none', overflow: 'hidden', height: '100%' }}>
-            <MessageList />
-          </div>
-          <div style={{ flex: 1, display: !showContacts && selectedMessageId ? 'flex' : 'none', overflow: 'hidden', height: '100%' }}>
-            <ReadingPane />
-          </div>
         </>
       ) : (
         <>
@@ -923,98 +913,92 @@ export default function MailApp() {
               reservePane={rightPanePinned && !showContacts ? 'material-right-pane' : undefined}
               onCommit={setSidebarWidth} onDragState={setIsSidebarResizing} />
           )}
-          <div ref={mailContentRef} className="material-mail-content" style={{
-            position: 'relative',
-            flex: 1, display: 'flex', overflow: 'hidden',
-            minWidth: 0, flexDirection: currentLayout.direction,
-            height: '100%',
-          }}>
-            {/* Keep all three mounted so scroll/state survive navigation. */}
-            <div style={{ display: showContacts ? 'flex' : 'none', flex: 1, minWidth: 0, overflow: 'hidden', height: '100%' }}>
-              <Suspense fallback={lazyFallback}><ContactsPage /></Suspense>
-            </div>
-            <div className="material-mail-panes" data-split={!listFirst && currentLayout.direction === 'row' || undefined}
-              style={{ display: showContacts ? 'none' : 'flex', flex: 1, minWidth: 0, overflow: 'hidden', height: '100%', flexDirection: currentLayout.direction, '--mail-list-reserve': `${listResizeReserve}px` }}>
-              {listFirst ? (
-                <>
-                  {/* Both stay mounted, as on a phone, so the list keeps its place behind a message. */}
-                  <div style={{ display: selectedMessageId ? 'none' : 'flex', flex: 1, minWidth: 0, overflow: 'hidden', height: '100%' }}>
-                    <MessageList searchHost={searchHost} />
-                  </div>
-                  <div style={{ display: selectedMessageId ? 'flex' : 'none', flex: 1, minWidth: 0, overflow: 'hidden', height: '100%' }}>
-                    <ReadingPane />
-                  </div>
-                </>
-              ) : (
-              <>
-              <MessageList searchHost={searchHost} />
-              {currentLayout.direction === 'row' && (
-                <PaneResizeHandle key={scheduledView ? 'scheduled' : 'mailbox'} paneId="material-mail-list"
-                  label={t(scheduledView ? 'sidebar.scheduled' : 'admin.messageList.title')}
-                  min={180} max={700} scale={scale} reserve={listResizeReserve}
-                  onPreview={width => document.documentElement.style.setProperty('--list-width', width + 'px')}
-                  onCommit={width => {
-                    document.documentElement.style.setProperty('--list-width', width + 'px');
-                    localStorage.setItem('mailflow_list_width', String(width));
-                  }} />
-              )}
-              <ReadingPane />
-              </>
-              )}
-              {/* Generic right-sidebar column, populated from the content seam above. */}
-              {currentLayout.direction === 'row' && rightSidebarContent != null && (
-                <>
-                  {/* Resize handle is omitted while the sidebar is hidden. */}
-                  {rightPanePinned && !showContacts && (
-                    <PaneResizeHandle key={scheduledView ? 'scheduled' : 'mailbox'} paneId="material-right-pane" label={t('material.rightPane')}
-                      min={200} max={600} scale={scale} reverse reserve={322}
-                      reservePane={listFirst ? undefined : 'material-mail-list'}
-                      onPreview={width => document.documentElement.style.setProperty('--right-sidebar-width', width + 'px')}
-                      onCommit={setRightSidebarWidth} onDragState={setIsRightSidebarResizing} />
-                  )}
-                  {/* Keep plugin state mounted; narrow layouts reopen it over the reader. */}
-                  {sidebarOverlay && <div data-modal-scrim="" onClick={() => setRightSidebarOverlayOpen(false)} style={{ position: 'absolute', inset: 0, zIndex: 20, background: 'var(--overlay-scrim)' }} />}
-                  <div ref={sidebarDialogRef} id="material-right-pane" inert={rightSidebarCollapsed} role={sidebarOverlay ? 'dialog' : undefined} aria-modal={sidebarOverlay ? true : undefined} aria-label={sidebarOverlay ? t('rightSidebar.show') : undefined} style={{
-                    position: sidebarOverlay ? 'absolute' : 'relative', right: sidebarOverlay ? 0 : undefined, top: sidebarOverlay ? 0 : undefined, zIndex: sidebarOverlay ? 21 : undefined,
-                    flexShrink: 0, overflow: 'hidden', height: '100%', maxWidth: '100%',
-                    width: rightSidebarCollapsed ? 0 : 'var(--right-sidebar-width, 296px)',
-                    // Disabled while dragging (mirrors Sidebar's isSidebarResizing guard):
-                    // otherwise every mousemove's CSS-var write would animate toward the new
-                    // width instead of tracking the cursor.
-                    transition: isRightSidebarResizing ? 'none' : 'width var(--md-sys-motion-default-spatial-standard)',
-                  }}>
-                    <div style={{
-                      width: 'var(--right-sidebar-width, 296px)', maxWidth: sidebarOverlay ? '100%' : undefined, height: '100%',
-                      transform: rightSidebarCollapsed ? 'translateX(100%)' : 'translateX(0)',
-                      transition: 'transform var(--md-sys-motion-default-spatial-standard)',
-                    }}>
-                      {rightSidebarContent}
-                    </div>
-                  </div>
-                  {/* Slim always-visible reopen affordance pinned to the right edge. */}
-                  {rightSidebarCollapsed && (
-                    <MaterialButton variant="icon"
-                      onClick={toggleVisibleRightSidebar}
-                      aria-label={t('rightSidebar.show')}
-                      title={rightSidebarToggleHint ? `${t('rightSidebar.show')} (${rightSidebarToggleHint})` : t('rightSidebar.show')}
-                      style={{
-                        width: 18, flexShrink: 0, cursor: 'pointer', padding: 0,
-                        border: 'none', borderLeft: '1px solid var(--border)',
-                        background: 'var(--bg-secondary)', color: 'var(--text-tertiary)',
-                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                      }}
-                      
-                      
-                    >
-                      <MaterialIcon name="chevron_left" />
-                    </MaterialButton>
-                  )}
-                </>
-              )}
-            </div>
-          </div>
         </>
       )}
+
+      {/* Keep the reader in the same DOM position across split and single-pane layouts. */}
+      <div ref={mailContentRef} className="material-mail-content" style={{
+        position: 'relative', flex: 1, display: 'flex', overflow: 'hidden',
+        minWidth: 0, height: '100%', flexDirection: isMobile ? 'column' : currentLayout.direction,
+      }}>
+        <div style={{ display: showContacts ? 'flex' : 'none', flex: 1, minWidth: 0, overflow: 'hidden', height: '100%' }}>
+          <Suspense fallback={lazyFallback}><ContactsPage /></Suspense>
+        </div>
+        <div className="material-mail-panes" data-reading={Boolean(selectedMessageId)}
+          data-split={!singleView && currentLayout.direction === 'row' || undefined}
+          style={{ display: showContacts ? 'none' : 'flex', flex: 1, minWidth: 0, overflow: 'hidden', height: '100%', flexDirection: isMobile ? 'column' : currentLayout.direction, '--mail-list-reserve': `${listResizeReserve}px` }}>
+          <div className="material-mail-list-slot" style={{
+            display: !singleView ? 'contents' : selectedMessageId ? 'none' : 'flex',
+            flex: 1, minWidth: 0, overflow: 'hidden', height: '100%',
+          }}>
+            <MessageList searchHost={isMobile ? null : searchHost} />
+          </div>
+          {!singleView && currentLayout.direction === 'row' && (
+            <PaneResizeHandle key={scheduledView ? 'scheduled' : 'mailbox'} paneId="material-mail-list"
+              label={t(scheduledView ? 'sidebar.scheduled' : 'admin.messageList.title')}
+              min={180} max={700} scale={scale} reserve={listResizeReserve}
+              onPreview={width => document.documentElement.style.setProperty('--list-width', width + 'px')}
+              onCommit={width => {
+                document.documentElement.style.setProperty('--list-width', width + 'px');
+                localStorage.setItem('mailflow_list_width', String(width));
+              }} />
+          )}
+          <div className="material-mail-reader-slot" style={{
+            display: !singleView ? 'contents' : selectedMessageId ? 'flex' : 'none',
+            flex: 1, minWidth: 0, overflow: 'hidden', height: '100%',
+          }}>
+            <ReadingPane />
+          </div>
+          {/* Generic right-sidebar column, populated from the content seam above. */}
+          {rightSidebarApplicable && (
+            <>
+              {/* Resize handle is omitted while the sidebar is hidden. */}
+              {rightPanePinned && !showContacts && (
+                <PaneResizeHandle key={scheduledView ? 'scheduled' : 'mailbox'} paneId="material-right-pane" label={t('material.rightPane')}
+                  min={200} max={600} scale={scale} reverse reserve={322}
+                  reservePane={listFirst ? undefined : 'material-mail-list'}
+                  onPreview={width => document.documentElement.style.setProperty('--right-sidebar-width', width + 'px')}
+                  onCommit={setRightSidebarWidth} onDragState={setIsRightSidebarResizing} />
+              )}
+              {/* Keep plugin state mounted; narrow layouts reopen it over the reader. */}
+              {sidebarOverlay && <div data-modal-scrim="" onClick={() => setRightSidebarOverlayOpen(false)} style={{ position: 'absolute', inset: 0, zIndex: 20, background: 'var(--overlay-scrim)' }} />}
+              <div ref={sidebarDialogRef} id="material-right-pane" inert={rightSidebarCollapsed} role={sidebarOverlay ? 'dialog' : undefined} aria-modal={sidebarOverlay ? true : undefined} aria-label={sidebarOverlay ? t('rightSidebar.show') : undefined} style={{
+                position: sidebarOverlay ? 'absolute' : 'relative', right: sidebarOverlay ? 0 : undefined, top: sidebarOverlay ? 0 : undefined, zIndex: sidebarOverlay ? 21 : undefined,
+                flexShrink: 0, overflow: 'hidden', height: '100%', maxWidth: '100%',
+                width: rightSidebarCollapsed ? 0 : 'var(--right-sidebar-width, 296px)',
+                // Disabled while dragging (mirrors Sidebar's isSidebarResizing guard):
+                // otherwise every mousemove's CSS-var write would animate toward the new
+                // width instead of tracking the cursor.
+                transition: isRightSidebarResizing ? 'none' : 'width var(--md-sys-motion-default-spatial-standard)',
+              }}>
+                <div style={{
+                  width: 'var(--right-sidebar-width, 296px)', maxWidth: sidebarOverlay ? '100%' : undefined, height: '100%',
+                  transform: rightSidebarCollapsed ? 'translateX(100%)' : 'translateX(0)',
+                  transition: 'transform var(--md-sys-motion-default-spatial-standard)',
+                }}>
+                  {rightSidebarContent}
+                </div>
+              </div>
+              {/* Slim always-visible reopen affordance pinned to the right edge. */}
+              {rightSidebarCollapsed && (
+                <MaterialButton variant="icon"
+                  onClick={toggleVisibleRightSidebar}
+                  aria-label={t('rightSidebar.show')}
+                  title={rightSidebarToggleHint ? `${t('rightSidebar.show')} (${rightSidebarToggleHint})` : t('rightSidebar.show')}
+                  style={{
+                    width: 18, flexShrink: 0, cursor: 'pointer', padding: 0,
+                    border: 'none', borderLeft: '1px solid var(--border)',
+                    background: 'var(--bg-secondary)', color: 'var(--text-tertiary)',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  }}
+                >
+                  <MaterialIcon name="chevron_left" />
+                </MaterialButton>
+              )}
+            </>
+          )}
+        </div>
+      </div>
 
       </div>
 

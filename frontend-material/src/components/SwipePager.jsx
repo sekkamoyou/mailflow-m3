@@ -91,22 +91,21 @@ export default function SwipePager({ enabled, prev, next, navKey, onNavigate, ch
     };
   }, [enabled, recentre, zoomed]);
 
-  if (!enabled) return children;
-  const peek = (row, side) => row && <div aria-hidden="true" data-swipe-peek={side}
+  const peek = (row, side) => enabled && row && <div aria-hidden="true" data-swipe-peek={side}
     style={{ flex: '0 0 100%', minWidth: 0, overflow: 'hidden', scrollSnapAlign: 'start', scrollSnapStop: 'always' }}>
     <SwipeMessagePreview key={row.id} row={row} />
   </div>;
   return <div style={{ position: 'relative', flex: 1, minHeight: 0, minWidth: 0, display: 'flex' }}>
-    <div ref={pagerRef} data-swipe-pager="" tabIndex={0} className="swipe-pager" style={{
+    <div ref={pagerRef} data-swipe-pager={enabled ? '' : undefined} tabIndex={enabled ? 0 : undefined} className="swipe-pager" style={{
       position: 'relative', flex: 1, minWidth: 0, display: 'flex',
-      overflowX: zoomed ? 'hidden' : 'auto', overflowY: 'hidden',
-      scrollSnapType: 'x mandatory', overscrollBehaviorX: 'contain',
+      overflowX: enabled && !zoomed ? 'auto' : 'hidden', overflowY: 'hidden',
+      scrollSnapType: enabled ? 'x mandatory' : undefined, overscrollBehaviorX: enabled ? 'contain' : undefined,
     }}>
       {peek(prev, 'prev')}
       <div ref={currentRef} style={{ flex: '0 0 100%', minWidth: 0, display: 'flex', flexDirection: 'column', scrollSnapAlign: 'start', scrollSnapStop: 'always' }}>{children}</div>
       {peek(next, 'next')}
     </div>
     {/* The left edge belongs to the back gesture, including over the email frame. */}
-    <div data-swipe-edge="" aria-hidden="true" style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 16, zIndex: 2, touchAction: 'pan-y' }} />
+    {enabled && <div data-swipe-edge="" aria-hidden="true" style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 16, zIndex: 2, touchAction: 'pan-y' }} />}
   </div>;
 }
