@@ -82,15 +82,16 @@ export default function NotificationToasts() {
 
 function Snackbar({ notice, exiting, onExited, onDismiss }) {
   const { t } = useTranslation();
-  const [interacting, setInteracting] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
   const panel = useRef(null);
   const returnFocus = useRef(null);
   const sticky = notice.onAction || notice.persistent || notice.type === 'error';
   useEffect(() => {
-    if (exiting || notice.onUndo || sticky || interacting) return;
+    if (exiting || notice.onUndo || sticky || hovered || focused) return;
     const timer = setTimeout(() => onDismiss(notice.id), 5000);
     return () => clearTimeout(timer);
-  }, [notice, onDismiss, exiting, sticky, interacting]);
+  }, [notice, onDismiss, exiting, sticky, hovered, focused]);
 
   useLayoutEffect(() => {
     const element = panel.current;
@@ -134,16 +135,19 @@ function Snackbar({ notice, exiting, onExited, onDismiss }) {
     void (notice.onUndo || notice.onAction)();
   };
 
+  const updateHover = event => setHovered(event.pointerType !== 'touch');
   return <div ref={panel} className="material-snackbar"
     onFocusCapture={event => {
       if (!event.currentTarget.contains(event.relatedTarget)) returnFocus.current = event.relatedTarget;
-      setInteracting(true);
+      setFocused(true);
     }}
     onBlur={event => {
-      if (!event.currentTarget.contains(event.relatedTarget)) setInteracting(event.currentTarget.matches(':hover'));
+      if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
     }}
-    onMouseEnter={() => setInteracting(true)}
-    onMouseLeave={event => setInteracting(event.currentTarget.contains(document.activeElement))}
+    onPointerEnter={updateHover}
+    onPointerMove={updateHover}
+    onPointerDown={updateHover}
+    onPointerLeave={() => setHovered(false)}
   >
     <div className="md-snackbar-copy">
       <div>{notice.title}</div>

@@ -52,7 +52,9 @@ body { font: 400 1rem/1.5 var(--font-sans); }
 .material-drawer { background: var(--md-sys-color-surface-container-low) !important; border: 0 !important; padding: 0 12px 12px; }
 .material-drawer .nav-item { position: relative; min-height: 56px; border-radius: 28px !important; padding: 0 16px !important; gap: 12px !important; font: 500 .875rem/1.25rem var(--font-sans); }
 .material-drawer .nav-item-active { background: var(--md-sys-color-secondary-container) !important; color: var(--md-sys-color-on-secondary-container) !important; }
-.material-drawer .nav-item:hover { background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent) !important; }
+@media (any-hover: hover) {
+  :where(:root:not([data-touch-input])) .material-drawer .nav-item:hover { background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent) !important; }
+}
 .material-drawer .nav-item:focus-visible { outline: 3px solid var(--md-sys-color-primary); outline-offset: -3px; }
 .material-drawer [data-mailbox-sidebar] { padding: 8px 0 !important; }
 .material-drawer [data-mailbox-row] { min-height: 48px; }
@@ -290,9 +292,12 @@ html[lang=ko] :is(.md-button, .nav-item, .admin-tab) { word-break: keep-all; }
   .material-message-body > .msg-notice,
   .material-message-body > .material-body-translation-controls { margin-inline: 16px; }
   .material-message-body > .material-body-translation-controls > .md-button:first-child {
-    justify-content: flex-start;
-    padding-inline-start: 0;
+    min-inline-size: 0;
+    margin-inline-start: -12px;
+    padding-inline: 12px;
+    outline-offset: -3px;
   }
+  .material-message-body > .material-body-translation-controls > .md-button:first-child::before { min-inline-size: 64px; }
   .material-message-body > .material-body-translation-controls > .md-button > .material-symbols-outlined { display: none; }
 }
 .material-search .md-input { padding-left: 48px; padding-right: 48px; }
@@ -392,8 +397,12 @@ html[lang=ko] :is(.md-button, .nav-item, .admin-tab) { word-break: keep-all; }
 .material-pane-resize[aria-controls=material-folder-pane] { background: transparent; }
 .material-pane-resize::before { content: ''; position: absolute; inset: 0 -6px; }
 .material-pane-resize:focus-visible { outline: none; }
-.material-pane-resize:is(:hover, :focus-visible, [data-dragging])::after {
-  content: ''; position: absolute; inset: 0 -1px; pointer-events: none; background: var(--md-sys-color-primary);
+.material-pane-resize::after {
+  content: ''; position: absolute; inset: 0 -1px; pointer-events: none; background: var(--md-sys-color-primary); opacity: 0;
+}
+.material-pane-resize:is(:focus-visible, [data-dragging])::after { opacity: 1; }
+@media (any-hover: hover) {
+  :where(:root:not([data-touch-input])) .material-pane-resize:hover::after { opacity: 1; }
 }
 .material-workspace:has(.material-pane-resize[data-dragging]) { user-select: none; cursor: col-resize; }
 .material-folder-rail:has(+ .material-pane-resize:focus-visible) > .material-drawer,

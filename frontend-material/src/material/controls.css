@@ -13,7 +13,9 @@
 /* A 40px visual container has a 48px input target without enlarging its shape. */
 .md-button::before { content: ''; position: absolute; inset: -4px 0; border-radius: inherit; }
 .md-button::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: currentColor; opacity: 0; pointer-events: none; transition: opacity var(--md-sys-motion-fast-effects); }
-.md-button:hover::after { opacity: .08; }
+@media (any-hover: hover) {
+  :where(:root:not([data-touch-input])) .md-button:hover::after { opacity: .08; }
+}
 .md-button:focus-visible::after, .md-button:active::after { opacity: .12; }
 .md-ripple { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; }
 .md-ripple-circle { position: absolute; border-radius: 50%; background: currentColor; opacity: 0; }
@@ -52,7 +54,9 @@
 .md-button[data-variant=filled]:is(:disabled,[aria-disabled=true]), .md-button[data-variant=tonal]:is(:disabled,[aria-disabled=true]) { background: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent); }
 .md-button:is(:disabled,[aria-disabled=true])::after { opacity: 0; }
 /* State layers also cover legacy native rows and links, without replacing selection. */
-[data-md-state]:not(:disabled):not([aria-disabled=true]):hover { background-image: linear-gradient(color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent), color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent)) !important; }
+@media (any-hover: hover) {
+  :where(:root:not([data-touch-input])) [data-md-state]:not(:disabled):not([aria-disabled=true]):hover { background-image: linear-gradient(color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent), color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent)) !important; }
+}
 [data-md-state]:not(:disabled):not([aria-disabled=true]):is(:focus-visible,:active) { background-image: linear-gradient(color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent), color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent)) !important; }
 .md-button > svg { width: 18px; height: 18px; flex-shrink: 0; }
 .md-button[data-variant=icon] > svg, .md-button[data-variant=fab] > svg { width: 24px; height: 24px; }
@@ -64,7 +68,9 @@
   caret-color: var(--md-sys-color-primary); accent-color: var(--md-sys-color-primary);
 }
 .md-input::placeholder { color: var(--md-sys-color-on-surface-variant); opacity: 1; }
-.md-input:hover { border-color: var(--md-sys-color-on-surface); }
+@media (any-hover: hover) {
+  :where(:root:not([data-touch-input])) .md-input:hover { border-color: var(--md-sys-color-on-surface); }
+}
 .md-input:focus { outline: none; border: 2px solid var(--md-sys-color-primary); padding: 11px 15px; outline-offset: 2px; }
 .md-input[aria-invalid=true] { border-color: var(--md-sys-color-error); caret-color: var(--md-sys-color-error); }
 .md-input:user-invalid { border-color: var(--md-sys-color-error); caret-color: var(--md-sys-color-error); }
@@ -83,7 +89,10 @@
   .md-select:not([multiple])::picker-icon { color: var(--md-sys-color-on-surface-variant); }
   .md-select:not([multiple]) option { min-height: 48px; box-sizing: border-box; padding: 12px; gap: 12px; font: 400 1rem/1.5rem var(--font-sans); color: var(--md-sys-color-on-surface); background: transparent; }
   .md-select:not([multiple]) option:checked { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
-  .md-select:not([multiple]) option:hover, .md-select:not([multiple]) option:focus-visible { background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, var(--md-sys-color-surface-container)); outline: 2px solid var(--md-sys-color-primary); outline-offset: -2px; }
+  .md-select:not([multiple]) option:focus-visible { background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, var(--md-sys-color-surface-container)); outline: 2px solid var(--md-sys-color-primary); outline-offset: -2px; }
+  @media (any-hover: hover) {
+    :where(:root:not([data-touch-input])) .md-select:not([multiple]) option:hover { background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, var(--md-sys-color-surface-container)); outline: 2px solid var(--md-sys-color-primary); outline-offset: -2px; }
+  }
   .md-select:not([multiple]) option::checkmark { order: 1; margin-inline-start: auto; }
   .md-select:not([multiple]) option:disabled { color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent); }
 }
@@ -103,12 +112,17 @@
 .md-slider::-webkit-slider-thumb { appearance: none; width: 4px; height: 44px; margin-top: -14px; border: 0; border-radius: 2px; background: var(--md-sys-color-primary); }
 .md-slider::-moz-range-thumb { width: 4px; height: 44px; border: 0; border-radius: 2px; background: var(--md-sys-color-primary); }
 .md-slider:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 10px color-mix(in srgb, var(--md-sys-color-primary) 12%, transparent); }
-.md-slider:hover::-moz-range-thumb, .md-slider:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 10px color-mix(in srgb, var(--md-sys-color-primary) 12%, transparent); }
+.md-slider:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 10px color-mix(in srgb, var(--md-sys-color-primary) 12%, transparent); }
+@media (any-hover: hover) {
+  :where(:root:not([data-touch-input])) .md-slider:hover::-moz-range-thumb { box-shadow: 0 0 0 10px color-mix(in srgb, var(--md-sys-color-primary) 12%, transparent); }
+}
 .md-slider:focus-visible { outline: 3px solid var(--md-sys-color-primary); outline-offset: 3px; }
 .md-slider:disabled { opacity: .38; cursor: default; }
 .md-selection { appearance: none; width: 18px; height: 18px; min-width: 18px; margin: 15px; border: 2px solid var(--md-sys-color-on-surface-variant); border-radius: 2px; background: transparent; vertical-align: middle; cursor: pointer; position: relative; }
 .md-selection::before { content: ''; position: absolute; inset: -17px; border-radius: 50%; }
-.md-selection:hover::before { background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent); }
+@media (any-hover: hover) {
+  :where(:root:not([data-touch-input])) .md-selection:hover::before { background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent); }
+}
 .md-selection:checked { background: var(--md-sys-color-primary); border-color: var(--md-sys-color-primary); }
 .md-selection[type=checkbox]:checked::after { content: ''; position: absolute; left: 4px; top: 0; width: 5px; height: 10px; border: solid var(--md-sys-color-on-primary); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .md-selection[type=checkbox]:indeterminate { background: var(--md-sys-color-primary); border-color: var(--md-sys-color-primary); }
@@ -287,7 +301,12 @@
   border-start-start-radius: var(--md-split-inner); border-end-start-radius: var(--md-split-inner);
   border-start-end-radius: var(--md-split-outer); border-end-end-radius: var(--md-split-outer);
 }
-.md-split-button > .md-button:is(:hover, :focus-visible, :active):not(:disabled,[aria-disabled=true]) {
+@media (any-hover: hover) {
+  :where(:root:not([data-touch-input])) .md-split-button > .md-button:hover:not(:disabled,[aria-disabled=true]) {
+    --md-split-inner: var(--md-sys-shape-corner-medium);
+  }
+}
+.md-split-button > .md-button:is(:focus-visible, :active):not(:disabled,[aria-disabled=true]) {
   --md-split-inner: var(--md-sys-shape-corner-medium);
 }
 .md-split-button > .md-button[aria-expanded=true]:not(:active) { --md-split-inner: var(--md-split-outer); }

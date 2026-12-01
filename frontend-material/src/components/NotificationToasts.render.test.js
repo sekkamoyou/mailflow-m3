@@ -145,6 +145,31 @@ test('plain notices time out but action notices stay until used or dismissed', a
   assert.ok(!snackbar());
 });
 
+test('touch and its compatibility mouse events do not pause a plain notice', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  await mount({ mobile: true });
+  await add({ title: 'Saved' });
+  const pointer = (type, pointerType) => snackbar().dispatchEvent(
+    Object.assign(new window.MouseEvent(type, { bubbles: true }), { pointerType }),
+  );
+  await React.act(async () => {
+    pointer('pointerover', 'touch');
+    pointer('pointerdown', 'touch');
+    pointer('pointerup', 'touch');
+    snackbar().dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true }));
+    t.mock.timers.tick(5000);
+  });
+  assert.equal(snackbar(), null);
+
+  await add({ title: 'Saved again' });
+  await React.act(async () => pointer('pointerover', 'mouse'));
+  await React.act(async () => t.mock.timers.tick(6000));
+  assert.ok(snackbar(), 'Pointer hover pauses auto-dismiss for a mouse');
+  await React.act(async () => pointer('pointerout', 'mouse'));
+  await React.act(async () => t.mock.timers.tick(5000));
+  assert.equal(snackbar(), null);
+});
+
 function mockExitAnimation(t) {
   const animations = [];
   const prototype = window.HTMLElement.prototype;
