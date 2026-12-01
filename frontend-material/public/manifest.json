@@ -4,7 +4,7 @@
   "description": "Your unified inbox",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#fef7ff",
+  "background_color": "#202124",
   "theme_color": "#fef7ff",
   "orientation": "portrait-primary",
   "protocol_handlers": [

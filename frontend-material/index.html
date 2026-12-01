@@ -8,6 +8,26 @@
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#141218"/>
   <meta name="theme-color" content="#fef7ff"/>
 
+  <!-- Set the first web background before the bundled styles and React load. -->
+  <style>
+    :root:not([data-material-palette]) {
+      --bg-primary: #fef7ff;
+      background-color: var(--bg-primary);
+      color-scheme: light;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-material-palette], [data-material-theme]) {
+        --bg-primary: #141218;
+        color-scheme: dark;
+      }
+    }
+    :root[data-material-theme="dark"]:not([data-material-palette]) {
+      --bg-primary: #141218;
+      color-scheme: dark;
+    }
+  </style>
+  <script src="/startup-theme.js"></script>
+
   <!-- PWA manifest -->
   <link rel="manifest" href="/api/auth/material-manifest"/>
 

@@ -23,7 +23,7 @@ describe('instance display name and Material PWA identity', () => {
   });
   it('keeps installation identity stable while name and short name change', () => {
     const original = materialManifest('MailFlow M3');
-    expect(original).toMatchObject({ name: 'MailFlow M3', short_name: 'MailFlow M3', background_color: '#fef7ff', theme_color: '#fef7ff', display: 'standalone' });
+    expect(original).toMatchObject({ name: 'MailFlow M3', short_name: 'MailFlow M3', background_color: '#202124', theme_color: '#fef7ff', display: 'standalone' });
     const renamed = materialManifest('팀 메일');
     expect(renamed).toMatchObject({ name: '팀 메일', short_name: '팀 메일', id: '/', start_url: '/', scope: '/' });
     expect(renamed.icons).toEqual(original.icons);

@@ -23,7 +23,7 @@ export async function getAppDisplayName() {
 export function materialManifest(name) {
   return {
     id: '/', name, short_name: name, start_url: '/', scope: '/', display: 'standalone',
-    background_color: '#fef7ff', theme_color: '#fef7ff', orientation: 'portrait-primary',
+    background_color: '#202124', theme_color: '#fef7ff', orientation: 'portrait-primary',
     protocol_handlers: [{ protocol: 'mailto', url: '/?mailto=%s' }],
     icons: [
       { src: '/icon-192.png?v=material-2', sizes: '192x192', type: 'image/png', purpose: 'any' },

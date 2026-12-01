@@ -1,5 +1,5 @@
 import { MaterialProgress } from './material/controls.jsx';
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { useStore } from './store/index.js';
@@ -101,14 +101,16 @@ export default function App() {
     };
   }, [setUser, setLocked]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     // Apply localStorage immediately so there's no flash while we check auth
     const bootTheme = localStorage.getItem('mailflow_material_theme') || getInitialTheme();
     applyTheme(bootTheme, localStorage.getItem('mailflow_material_palette') || 'purple');
     applyFontSet(effectiveFontSet(bootTheme, localStorage.getItem('mailflow_font') || 'default'));
     const savedListWidth = Number(localStorage.getItem('mailflow_list_width')) || undefined;
     applyLayout(localStorage.getItem('mailflow_layout') || 'comfortable', savedListWidth);
+  }, []);
 
+  useEffect(() => {
     // Handle OAuth popup callback
     const params = new URLSearchParams(window.location.search);
     const oauthSuccess = params.get('oauth_success');
@@ -173,13 +175,10 @@ export default function App() {
   if (checking) {
     return (
       <div style={{
-        height: 'var(--app-height, 100svh)', display: 'flex', alignItems: 'center',
-        justifyContent: 'center', background: 'var(--bg-primary)'
+        height: 'var(--app-height, 100svh)', display: 'grid', placeItems: 'center',
+        background: 'var(--bg-primary)',
       }}>
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16 }}>
-          <MaterialProgress />
-          <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
-        </div>
+        <MaterialProgress />
       </div>
     );
   }
