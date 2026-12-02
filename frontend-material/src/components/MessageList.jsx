@@ -2771,7 +2771,10 @@ function MailboxList({ searchHost }) {
       adjustCategoryCount(message.category, -1);
       const token = setPending(message.id, message.account_id);
       api.bulkRead([message.id], true)
-        .catch(() => api.bulkRead([message.id], true))
+        .catch(error => {
+          if (error.code === 'IMAP_READ_UNCONFIRMED') throw error;
+          return api.bulkRead([message.id], true);
+        })
         .then(() => settleMarkRead(message.id, message.account_id, token))
         .catch(e => {
           console.error('markRead failed:', e.message);

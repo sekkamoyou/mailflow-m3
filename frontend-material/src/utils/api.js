@@ -54,6 +54,7 @@ async function request(method, path, body, extraHeaders, keepalive = false) {
       ...(typeof err.status === 'string' ? { state: err.status } : {}),
       // A GTD label row that named another message on the server, so nothing was removed (#665).
       ...(err.changed === true ? { changed: true } : {}),
+      ...(err.code === 'IMAP_READ_UNCONFIRMED' && Array.isArray(err.updated) ? { updated: err.updated } : {}),
     });
   }
   // No Content (a DELETE): there is no body to read.
@@ -435,6 +436,17 @@ export const api = {
     { ids: list, read }, optimisticCount && readClient ? { 'X-MailFlow-Read-Client': readClient } : undefined).then(result => {
     if (read) void dismissReadNotifications(list, api.getMessage);
     return result;
+  }).catch(error => {
+    if (error.code === 'IMAP_READ_UNCONFIRMED') {
+      const applied = list.filter(id => error.updated?.includes(id));
+      if (read && applied.length) void dismissReadNotifications(applied, api.getMessage);
+      // Some of a bulk action can have succeeded. Refresh after callers roll back their optimistic state.
+      setTimeout(() => {
+        window.dispatchEvent(new Event('mailflow:refresh'));
+        window.dispatchEvent(new Event('mailflow:counts_refresh'));
+      }, 0);
+    }
+    throw error;
   }), { since }),
   bulkStar: (ids, starred) => request('POST', '/mail/messages/bulk-star', { ids, starred }),
   markStarred: (id, starred) => request('PATCH', `/mail/messages/${id}/star`, { starred }),

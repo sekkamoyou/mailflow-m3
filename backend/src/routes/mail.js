@@ -32,6 +32,8 @@ import { tokenize, extractFlagFeatures } from '../services/spamTokenizer.js';
 import { updateIncrementalForUser } from '../services/spamModelStore.js';
 import { findOwnedAccount, findOwnedMessage, findOwnedMessages, SIBLING_COUNT } from '../services/ownership.js';
 import messageTranslationRoutes from './messageTranslation.js';
+import { createKeyedSerializer } from '../utils/keyedSerializer.js';
+import { isNaverInbox } from '../services/folderStatus.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -1090,6 +1092,41 @@ function broadcastReadFlags(req, rows, read, optimisticIds = []) {
   }
 }
 
+const NAVER_READ_UNCONFIRMED = {
+  ok: false, code: 'IMAP_READ_UNCONFIRMED', error: 'NAVER did not confirm the message read state',
+};
+const serializeNaverRead = createKeyedSerializer();
+const READ_COLUMNS = 'm.id, m.uid, m.folder, m.is_read, m.account_id, m.message_id, a.imap_host';
+
+function saveVerifiedNaverRead(req, id, read, optimistic = false) {
+  return serializeNaverRead(id, async () => {
+    const message = await findOwnedMessage(req.session.userId, id, { columns: READ_COLUMNS, live: true });
+    if (!message || !isNaverInbox(message, message.folder)) return null;
+    const account = await findOwnedAccount(req.session.userId, message.account_id);
+    if (!account) return null;
+    try {
+      await imapManager.setFlag(account, message.uid, message.folder, '\\Seen', read);
+    } catch (err) {
+      console.warn('NAVER INBOX read not confirmed:', extractImapError(err));
+      return null;
+    }
+
+    imapManager._resolveFlagPush(message.account_id, id, '\\Seen');
+    const changed = Boolean(message.is_read) !== read;
+    if (changed) {
+      const result = await query(
+        `UPDATE messages SET is_read = $1, read_changed_at = NOW()
+         WHERE id = $2 AND account_id = $3 AND folder = $4 AND uid = $5 AND NOT is_deleted`,
+        [read, id, message.account_id, message.folder, message.uid],
+      );
+      if (result.rowCount === 0) return null;
+      adjustFolderCounts(message.account_id, message.folder, 0, read ? -1 : 1);
+      broadcastReadFlags(req, [message], read, optimistic ? [id] : []);
+    }
+    return { account, message, changed };
+  });
+}
+
 // Mark read/unread
 router.patch('/messages/:id/read', async (req, res) => {
   const { id } = req.params;
@@ -1097,21 +1134,26 @@ router.patch('/messages/:id/read', async (req, res) => {
   const { read } = req.body;
   if (typeof read !== 'boolean') return res.status(400).json({ error: 'read must be a boolean' });
 
-  const message = await findOwnedMessage(req.session.userId, id, { columns: WITH_SIBLING_COUNT });
+  const message = await findOwnedMessage(req.session.userId, id, { columns: `${WITH_SIBLING_COUNT}, a.imap_host` });
   if (!message) return res.status(404).json({ error: 'Message not found' });
 
-  // Run DB update and account fetch concurrently — no dependency between them.
-  // read_changed_at tells the IMAP sync not to overwrite this change for 30 s,
-  // preventing a race where a concurrent sync fetch sees the old IMAP flag.
-  const [, accountResult] = await Promise.all([
-    query('UPDATE messages SET is_read = $1, read_changed_at = NOW() WHERE id = $2', [read, id]),
-    query('SELECT * FROM email_accounts WHERE id = $1', [message.account_id]),
-  ]);
-
-  // Keep the cached folder unread_count in sync so pagination totals stay accurate.
-  if (!!message.is_read !== !!read) {
-    adjustFolderCounts(message.account_id, message.folder, 0, read ? -1 : 1);
-    broadcastReadFlags(req, [{ ...message, id }], read);
+  const naver = isNaverInbox(message, message.folder);
+  let account;
+  if (naver) {
+    const confirmed = await saveVerifiedNaverRead(req, id, read);
+    if (!confirmed) return res.status(502).json(NAVER_READ_UNCONFIRMED);
+    account = confirmed.account;
+  } else {
+    // Keep the local-wins window during the asynchronous IMAP write.
+    const [, accountResult] = await Promise.all([
+      query('UPDATE messages SET is_read = $1, read_changed_at = NOW() WHERE id = $2', [read, id]),
+      query('SELECT * FROM email_accounts WHERE id = $1', [message.account_id]),
+    ]);
+    account = accountResult.rows[0];
+    if (!!message.is_read !== !!read) {
+      adjustFolderCounts(message.account_id, message.folder, 0, read ? -1 : 1);
+      broadcastReadFlags(req, [message], read);
+    }
   }
 
   // GTD: a labeled message owns a sibling row per folder. Fan the read change out to
@@ -1120,7 +1162,6 @@ router.patch('/messages/:id/read', async (req, res) => {
   // message actually having siblings — a plain single-folder message keeps the PK-only
   // fast path. Gmail propagates Seen message-wide; per-copy servers need a write to
   // each eligible flipped copy. Added writes do not delay this request's response.
-  const account = accountResult.rows[0];
   let copies = [];
   if (Number(message.sibling_count) > 1 && await accountMaintainsLabelSiblings(message.account_id)) {
     const flipped = await fanOutReadToSiblings(message.account_id, message.message_id, read) || [];
@@ -1128,14 +1169,16 @@ router.patch('/messages/:id/read', async (req, res) => {
     if (account && !imapManager.isLabelStore(account)) copies = flipped;
   }
 
-  try {
-    await imapManager.setFlag(accountResult.rows[0], message.uid, message.folder, '\\Seen', read);
-    imapManager._resolveFlagPush(message.account_id, id, '\\Seen'); // confirmed — drop any stale queued op
-  } catch (err) {
-    console.error('IMAP flag update failed:', err.message);
-    // Push failed — queue a durable retry so a later flag-sync pull can't silently revert
-    // the user's change once the 30s local-wins window lapses.
-    imapManager._enqueueFlagPush(message.account_id, id, '\\Seen', read);
+  if (!naver) {
+    try {
+      await imapManager.setFlag(account, message.uid, message.folder, '\\Seen', read);
+      imapManager._resolveFlagPush(message.account_id, id, '\\Seen'); // confirmed — drop any stale queued op
+    } catch (err) {
+      console.error('IMAP flag update failed:', err.message);
+      // Push failed — queue a durable retry so a later flag-sync pull can't silently revert
+      // the user's change once the 30s local-wins window lapses.
+      imapManager._enqueueFlagPush(message.account_id, id, '\\Seen', read);
+    }
   }
   imapManager.scheduleCountRefresh?.(message.account_id, [message.folder]);
 
@@ -1498,21 +1541,39 @@ router.post('/messages/bulk-read', async (req, res) => {
   }
 
   try {
-    const owned = await findOwnedMessages(req.session.userId, ids, { columns: 'm.id, m.uid, m.folder, m.is_read, m.account_id, m.message_id' });
-    if (!owned.length) return res.json({ ok: true, updated: [] });
+    const owned = await findOwnedMessages(req.session.userId, ids, { columns: READ_COLUMNS });
+    const naver = owned.filter(m => isNaverInbox(m, m.folder));
+    const pending = owned.filter(m => !isNaverInbox(m, m.folder) && Boolean(m.is_read) !== read);
+    const results = await runInBatches(naver, 3, m => saveVerifiedNaverRead(req, m.id, read, true));
+    const failed = [];
+    const confirmed = [];
+    const naverAccounts = new Map();
+    results.forEach((result, i) => {
+      if (result.status === 'rejected') throw result.reason;
+      if (!result.value) failed.push(naver[i].id);
+      else if (result.value.changed) {
+        confirmed.push(result.value.message);
+        naverAccounts.set(result.value.account.id, result.value.account);
+      }
+    });
+    const toUpdate = [...pending, ...confirmed];
+    const respond = () => {
+      const updated = toUpdate.map(m => m.id);
+      if (failed.length) return res.status(502).json({ ...NAVER_READ_UNCONFIRMED, updated, failed });
+      return res.json({ ok: true, updated });
+    };
+    if (!toUpdate.length) return respond();
 
-    // Skip messages whose state already matches — avoid spurious DB writes and IMAP round-trips.
-    const toUpdate = owned.filter(m => !!m.is_read !== !!read);
-    if (!toUpdate.length) return res.json({ ok: true, updated: [] });
-
-    await query(
-      'UPDATE messages SET is_read = $1, read_changed_at = NOW() WHERE id = ANY($2::uuid[])',
-      [read, toUpdate.map(m => m.id)]
-    );
+    if (pending.length) {
+      await query(
+        'UPDATE messages SET is_read = $1, read_changed_at = NOW() WHERE id = ANY($2::uuid[])',
+        [read, pending.map(m => m.id)]
+      );
+    }
 
     // Adjust cached unread counts per account+folder.
     const folderDeltas = {};
-    for (const msg of toUpdate) {
+    for (const msg of pending) {
       const key = `${msg.account_id}:${msg.folder}`;
       if (!folderDeltas[key]) folderDeltas[key] = { accountId: msg.account_id, folder: msg.folder, delta: 0 };
       folderDeltas[key].delta += read ? -1 : 1;
@@ -1540,7 +1601,7 @@ router.post('/messages/bulk-read', async (req, res) => {
     const gtdUpdatedIds = toUpdate.filter(m => gtdAccts.has(m.account_id)).map(m => m.id);
     const siblings = gtdUpdatedIds.length ? await fanOutBulkReadToSiblings(gtdUpdatedIds, read) || [] : [];
     // Reflect the bulk read/unread change on the user's other sessions in place (no full refetch).
-    broadcastReadFlags(req, [...toUpdate, ...siblings.filter(row => !row.is_deleted)], read, toUpdate.map(row => row.id));
+    broadcastReadFlags(req, [...pending, ...siblings.filter(row => !row.is_deleted)], read, pending.map(row => row.id));
 
     // IMAP flag updates — group by account to fetch each account row once.
     const byAccount = {};
@@ -1548,19 +1609,20 @@ router.post('/messages/bulk-read', async (req, res) => {
       (byAccount[msg.account_id] = byAccount[msg.account_id] || []).push(msg);
     }
     for (const [accountId, msgs] of Object.entries(byAccount)) {
-      const accountResult = await query('SELECT * FROM email_accounts WHERE id = $1', [accountId]);
-      const account = accountResult.rows[0];
+      const account = naverAccounts.get(accountId)
+        ?? (await query('SELECT * FROM email_accounts WHERE id = $1', [accountId])).rows[0];
+      const unverified = msgs.filter(msg => !isNaverInbox(account, msg.folder));
       const results = await runInBatches(
-        msgs, 3,
+        unverified, 3,
         msg => imapManager.setFlag(account, msg.uid, msg.folder, '\\Seen', read)
       );
       results.forEach((r, i) => {
         if (r.status === 'rejected') {
-          console.error(`bulk-read IMAP ${msgs[i].id}:`, extractImapError(r.reason));
+          console.error(`bulk-read IMAP ${unverified[i].id}:`, extractImapError(r.reason));
           // Durable retry so a later flag-sync pull can't revert this message to unread.
-          imapManager._enqueueFlagPush(accountId, msgs[i].id, '\\Seen', read);
+          imapManager._enqueueFlagPush(accountId, unverified[i].id, '\\Seen', read);
         } else {
-          imapManager._resolveFlagPush(accountId, msgs[i].id, '\\Seen'); // confirmed
+          imapManager._resolveFlagPush(accountId, unverified[i].id, '\\Seen'); // confirmed
         }
       });
       imapManager.scheduleCountRefresh?.(accountId, [...new Set(msgs.map(msg => msg.folder))]);
@@ -1580,7 +1642,7 @@ router.post('/messages/bulk-read', async (req, res) => {
     // Refresh GTD section data for any updated thread that carries a GTD label.
     notifyMailMutation(toUpdate, req.session.userId);
 
-    res.json({ ok: true, updated: toUpdate.map(m => m.id) });
+    return respond();
   } catch (err) {
     console.error('bulk-read error:', err);
     res.status(500).json({ error: 'Failed to update messages' });

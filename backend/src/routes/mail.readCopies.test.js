@@ -25,7 +25,7 @@ import { query } from '../services/db.js';
 import { pluginRegistry } from '../plugins/registry.js';
 const A = 'a0000000-0000-4000-8000-000000000001', B = 'b0000000-0000-4000-8000-000000000002', C = 'c0000000-0000-4000-8000-000000000003';
 const MID = '<copy@example.test>';
-let account, rows, wire, hold, releaseHold, gtd, labels, failFolder, selectionError, selectionChange, selectionHold, releaseSelection, otherAccounts, events, serial = 0;
+let account, rows, wire, hold, releaseHold, gtd, labels, failFolder, selectionError, selectionChange, selectionHold, releaseSelection, otherAccounts, events, serverSeen, unconfirmedUids, confirmations, stores, serial = 0;
 class Mailbox extends EventEmitter {
   constructor() { super(); this.usable = true; this.capabilities = new Set(['MOVE', 'UIDPLUS']); }
   async connect() {}
@@ -42,7 +42,15 @@ class Mailbox extends EventEmitter {
     expect(flags).toEqual(['\\Seen']);
     if (folder === hold) await new Promise(resolve => { releaseHold = resolve; });
     if (folder === failFolder) throw new Error('fake STORE refusal');
+    stores.push({ client: this, uid });
+    if (!unconfirmedUids.has(Number(uid))) serverSeen.set(Number(uid), value);
     wire.push([folder, String(uid), value]); events.push(['seen', folder]); return true;
+  }
+  async fetchOne(uid, projection, options) {
+    expect(projection).toEqual({ uid: true, flags: true });
+    expect(options).toEqual({ uid: true });
+    confirmations.push({ client: this, uid, folder: this.mailbox.path });
+    return { uid: Number(uid), flags: new Set(serverSeen.get(Number(uid)) ? ['\\Seen'] : []) };
   }
   async messageMove(uid, destination, options) {
     expect(options).toEqual({ uid: true }); events.push(['move', this.mailbox.path, destination]);
@@ -78,7 +86,7 @@ async function database(sql, params = []) {
   if (sql.includes('FROM email_accounts')) return { rows: [otherAccounts.find(a => a.id === params[0]) || account] };
   if (sql.includes('FROM messages m') && sql.includes('JOIN email_accounts')) {
     const ids = Array.isArray(params[1]) ? params[1] : [params[0]];
-    return { rows: rows.filter(r => ids.includes(r.id)).map(r => ({ ...r, user_id: 'reader', sibling_count: rows.length })) };
+    return { rows: rows.filter(r => ids.includes(r.id)).map(r => ({ ...r, imap_host: (otherAccounts.find(a => a.id === r.account_id) || account).imap_host, user_id: 'reader', sibling_count: rows.length })) };
   }
   if (sql.trimStart().startsWith('SELECT') && sql.includes('FROM messages')) {
     if (sql.includes('from_email')) {
@@ -118,7 +126,7 @@ afterAll(async () => { await new Promise(resolve => server.close(resolve)); });
 beforeEach(() => {
   vi.clearAllMocks();
   account = { id: `copies-${++serial}`, user_id: 'reader', imap_host: 'imap.example.test', imap_port: 993, imap_tls: true, auth_user: 'reader', auth_pass: 'enc' };
-  wire = []; events = []; otherAccounts = []; selectionHold = false; releaseSelection = null; hold = null; failFolder = null; selectionError = false; selectionChange = null; releaseHold = null; gtd = true; labels = ['Watch', 'Todo'];
+  wire = []; events = []; serverSeen = new Map(); unconfirmedUids = new Set(); confirmations = []; stores = []; otherAccounts = []; selectionHold = false; releaseSelection = null; hold = null; failFolder = null; selectionError = false; selectionChange = null; releaseHold = null; gtd = true; labels = ['Watch', 'Todo'];
   Object.setPrototypeOf(imapManager, ImapManager.prototype); Object.assign(imapManager, new ImapManager({ clients: new Set() }));
   clearInterval(imapManager._folderStatusTimer);
   const idle = new Mailbox(); idle.mailbox = { path: 'INBOX', exists: 3 }; imapManager.connections.set(account.id, idle);
@@ -130,6 +138,95 @@ beforeEach(() => {
 afterEach(async () => { hold = null; selectionHold = false; releaseHold?.(); releaseSelection?.(); await settle(); await imapManager.disconnectAccount(account.id); for (const a of otherAccounts) await imapManager.disconnectAccount(a.id); });
 const read = (id, value) => fetch(`${url}/${id}/read`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ read: value }) });
 const bulk = (ids, value) => fetch(`${url}/bulk-read`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids, read: value }) });
+describe('NAVER INBOX confirms read state', () => {
+  beforeEach(() => {
+    account.imap_host = 'imap.naver.com';
+    gtd = false;
+  });
+
+  it.each([
+    ['single', () => read(A, true)],
+    ['bulk', () => bulk([A], true)],
+  ])('does not report a successful %s request if STORE accepted but the flag is missing', async (_path, changeRead) => {
+    unconfirmedUids.add(11);
+    const response = await changeRead();
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ ok: false, code: 'IMAP_READ_UNCONFIRMED' });
+    expect(rows[0].is_read).toBe(false);
+    expect(serverSeen.has(11)).toBe(false);
+    expect(wire).toEqual([['INBOX', '11', true]]);
+    expect(confirmations).toEqual([{ client: stores[0].client, uid: '11', folder: 'INBOX' }]);
+    expect(ImapFlow).not.toHaveBeenCalled();
+  });
+
+  it('commits a verified read and unread over the connection that stored each flag', async () => {
+    for (const value of [true, false]) {
+      const response = await bulk([A], value);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ ok: true, updated: [A] });
+      expect(serverSeen.get(11)).toBe(value);
+      expect(rows[0].is_read).toBe(value);
+    }
+    expect(confirmations).toEqual(stores.map(store => ({ ...store, folder: 'INBOX' })));
+    expect(confirmations).toHaveLength(2);
+    expect(ImapFlow).not.toHaveBeenCalled();
+  });
+
+  it('does not confuse a missing UID with an unflagged message', async () => {
+    rows[0].is_read = true;
+    serverSeen.set(11, true);
+    vi.spyOn(imapManager.connections.get(account.id), 'fetchOne').mockResolvedValue(false);
+    const response = await bulk([A], false);
+    expect(response.status).toBe(502);
+    expect(rows[0].is_read).toBe(true);
+    expect(wire).toEqual([['INBOX', '11', false]]);
+    expect(ImapFlow).not.toHaveBeenCalled();
+  });
+
+  it('verifies on the already leased connection and does not retry a negative result', async () => {
+    imapManager.connections.delete(account.id);
+    unconfirmedUids.add(11);
+    const response = await bulk([A], true);
+    expect(response.status).toBe(502);
+    expect(wire).toEqual([['INBOX', '11', true]]);
+    expect(confirmations).toEqual([{ client: stores[0].client, uid: '11', folder: 'INBOX' }]);
+    expect(ImapFlow).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps opposite requests ordered through IMAP confirmation and the local write', async () => {
+    hold = 'INBOX';
+    const markRead = bulk([A], true);
+    for (let n = 0; !releaseHold && n < 50; n++) await settle();
+    expect(releaseHold).toBeTypeOf('function');
+
+    const markUnread = read(A, false);
+    const unreadEntered = () => query.mock.calls.some(([sql, params]) => sql.includes('sibling_count') && params?.[0] === A);
+    for (let n = 0; !unreadEntered() && n < 50; n++) await settle();
+    expect(unreadEntered()).toBe(true);
+    await settle();
+    expect(rows[0].is_read).toBe(false);
+    expect(wire).toEqual([]);
+    hold = null;
+    releaseHold();
+
+    expect((await markRead).status).toBe(200);
+    expect((await markUnread).status).toBe(200);
+    expect(wire).toEqual([['INBOX', '11', true], ['INBOX', '11', false]]);
+    expect(serverSeen.get(11)).toBe(false);
+    expect(rows[0].is_read).toBe(false);
+  });
+
+  it('identifies failed IDs and keeps the other confirmed changes in a bulk request', async () => {
+    rows = [row(A, 'INBOX', 11), row(B, 'INBOX', 42)];
+    unconfirmedUids.add(42);
+    const response = await bulk([A, B], true);
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ ok: false, updated: [A], failed: [B] });
+    expect(rows.map(m => m.is_read)).toEqual([true, false]);
+    expect(confirmations).toEqual(stores.map(store => ({ ...store, folder: 'INBOX' })));
+  });
+});
+
 describe('read-copy production routes and IMAP', () => {
   for (const fromLabel of [false, true]) for (const value of [false, true]) {
     it(`pushes read=${value} from ${fromLabel ? 'label' : 'ordinary'} copy to both copies`, async () => {

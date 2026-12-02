@@ -7521,6 +7521,13 @@ export class ImapManager {
   async _setFlagInner(account, uid, folder, flag, value) {
     console.log(`setFlag: uid=${uid} folder=${folder} flag=${flag} value=${value}`);
 
+    const verifyRead = flag === '\\Seen' && isNaverInbox(account, folder);
+    const confirmRead = async (client) => {
+      // A tagged OK from UID STORE can mean it matched no message.
+      const message = await client.fetchOne(String(uid), { uid: true, flags: true }, { uid: true });
+      return Number(message?.uid) === Number(uid) && message.flags instanceof Set && message.flags.has(flag) === value;
+    };
+
     // Attempt 0: the persistent IDLE connection, the way Thunderbird stores flags: DONE,
     // STORE on the same session, re-IDLE (ImapFlow breaks and resumes IDLE around any
     // command on its own). A flag change then costs ZERO extra logins, which is what a
@@ -7540,6 +7547,7 @@ export class ImapManager {
       const client = this.connections.get(account.id);
       if (client && client.usable !== false) {
         let expired = false;
+        let checkingRead = false;
         const attempt = (async () => {
           // acquireTimeout: ImapFlow splices a timed-out waiter OUT of its lock queue and
           // rejects. Without it, every attempt that hit the 5s race left a waiter queued
@@ -7560,17 +7568,24 @@ export class ImapManager {
               ? await client.messageFlagsAdd(String(uid), [flag], { uid: true })
               : await client.messageFlagsRemove(String(uid), [flag], { uid: true });
             if (applied === false) throw new Error('server did not apply flag on persistent session');
+            if (verifyRead && !expired) {
+              checkingRead = true;
+              return await confirmRead(client);
+            }
+            return !verifyRead;
           } finally { lock.release(); }
         })();
         attempt.catch(() => {}); // detached after a timeout; never an unhandled rejection
         try {
-          await raceTimeout(attempt, 5000, 'Persistent flag store');
+          const confirmed = await raceTimeout(attempt, 5000, 'Persistent flag store');
+          if (!confirmed) throw new Error('NAVER did not confirm the read flag');
           logger.debug(`setFlag success (persistent): uid=${uid} ${flag}=${value}`);
           return;
         } catch (err) {
           // Mark the detached attempt dead BEFORE falling through: its late-arriving lock
           // must release-and-exit, not store a flag the pool path is about to store again.
           expired = true;
+          if (checkingRead) throw err;
           logger.debug(`setFlag persistent attempt failed, using pool: ${extractImapError(err)}`);
         }
       }
@@ -7595,8 +7610,9 @@ export class ImapManager {
     // which a later flag-sync would then revert, leaving the message unexpectedly unread.
     let lastErr = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
+      let checkingRead = false;
       try {
-        await withFreshClient(account, async (client) => {
+        const confirmed = await withFreshClient(account, async (client) => {
           const lock = await client.getMailboxLock(folder);
           try {
             const flagResult = value
@@ -7605,13 +7621,20 @@ export class ImapManager {
             if (flagResult === false) {
               throw new Error(`server did not apply ${flag}=${value} for uid=${uid} (no matching message)`);
             }
-            logger.debug(`setFlag success: uid=${uid} ${flag}=${value}`);
+            if (verifyRead) {
+              checkingRead = true;
+              return await confirmRead(client);
+            }
+            return true;
           } finally {
             lock.release();
           }
         });
-        return; // applied
+        if (!confirmed) throw new Error('NAVER did not confirm the read flag');
+        logger.debug(`setFlag success: uid=${uid} ${flag}=${value}`);
+        return;
       } catch (err) {
+        if (checkingRead) throw err;
         lastErr = err;
         if (attempt < 2) await new Promise(r => setTimeout(r, 400));
       }
