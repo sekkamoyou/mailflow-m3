@@ -49,7 +49,7 @@ registerHooks({
 const dom = new JSDOM('<div id="root"></div>', { url: 'https://mail.example.invalid', pretendToBeVisual: true });
 Object.assign(globalThis, {
   window: dom.window, document: dom.window.document,
-  localStorage: dom.window.localStorage, CustomEvent: dom.window.CustomEvent,
+  localStorage: dom.window.localStorage, CustomEvent: dom.window.CustomEvent, Event: dom.window.Event,
   Node: dom.window.Node, Element: dom.window.Element, HTMLElement: dom.window.HTMLElement,
   getComputedStyle: dom.window.getComputedStyle,
   ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
@@ -126,6 +126,13 @@ const draggableIn = (msgid) => {
   assert.ok(row, `expected a row for ${msgid}`);
   return row.querySelector('[draggable]');
 };
+
+test('the threaded list renders only its newest row for a conversation', async () => {
+  const fresh = { ...THREAD, id: 'dedup-new', message_id: '<dedup-new@example.com>' };
+  const stale = { ...fresh, id: 'dedup-old', message_id: '<dedup-old@example.com>', date: '2020-01-01T00:00:00Z' };
+  await mount({ rows: [stale, fresh], threadedView: true });
+  assert.deepEqual([...container.querySelectorAll('[data-msgid]')].map(row => row.dataset.msgid), [fresh.id]);
+});
 
 test('arrow keys move between row-open buttons before Enter opens the focused message', async () => {
   const next = { ...MESSAGE, id: 'msg-next', uid: 2, message_id: '<next@example.com>', subject: 'Second message' };
@@ -690,6 +697,117 @@ describe('MessageList — a conversation another account also received (#476)', 
     await start([row]);
     await hoverClick(row.id, 'contextMenu.markRead');
     assert.deepEqual(idsSentTo(/bulk-read/), ['a-new-1', 'a-old-1']);
+  });
+
+  test('opening a conversation with a read head reads only the unread members in its account', async () => {
+    const row = { ...conversation(20), is_read: true, unread_count: 1 };
+    const served = ROUTES['/mail/thread?id=thr-20&folder=INBOX'][1].messages;
+    served[1].is_read = true;
+    await start([row]);
+    await React.act(async () => draggableIn(row.id).click());
+    await settle();
+    assert.deepEqual(idsSentTo(/bulk-read/), ['a-old-20']);
+    assert.equal(useStore.getState().messages[0].unread_count, 0);
+  });
+
+  test('automatic conversation reads honor manual mode', async () => {
+    const row = { ...conversation(21), is_read: true, unread_count: 1 };
+    await start([row]);
+    const { markReadBehavior } = useStore.getState();
+    try {
+      await React.act(async () => useStore.setState({ markReadBehavior: 'manual' }));
+      await React.act(async () => draggableIn(row.id).click());
+      await settle();
+      assert.deepEqual(idsSentTo(/bulk-read/), []);
+      assert.equal(useStore.getState().messages[0].unread_count, 1);
+    } finally {
+      await React.act(async () => useStore.setState({ markReadBehavior }));
+    }
+  });
+
+  test('a partial NAVER automatic read restores only the unconfirmed member without retry', async t => {
+    const row = { ...conversation(22), is_read: true };
+    const served = ROUTES['/mail/thread?id=thr-22&folder=INBOX'][1].messages;
+    served[1].is_read = true;
+    const extra = { ...served[0], id: 'a-oldest-22' };
+    served.push(extra);
+    ROUTES['/mail/messages/bulk-read'] = [502, {
+      code: 'IMAP_READ_UNCONFIRMED', error: 'NAVER did not confirm the message read state',
+      updated: ['a-old-22'], failed: [extra.id],
+    }];
+    t.mock.method(console, 'error', () => {});
+    await start([row]);
+    try {
+      await React.act(async () => useStore.getState().setThreadMessages(row.thread_id, served));
+      await React.act(async () => draggableIn(row.id).click());
+      await settle();
+      assert.deepEqual(idsSentTo(/bulk-read/), ['a-old-22', extra.id]);
+      assert.equal(useStore.getState().messages[0].unread_count, 1);
+      const flags = () => useStore.getState().threadMessages[row.thread_id].map(m => m.is_read);
+      assert.deepEqual(flags(), [true, true, false, false]);
+      const listCalls = () => CALLS.filter(c => c.path.includes('/mail/messages?')).length;
+      const beforeReload = listCalls();
+      SERVED = [{ ...row, unread_count: 1 }];
+      await React.act(async () => { await new Promise(r => setTimeout(r, 1500)); });
+      assert.ok(listCalls() > beforeReload, 'the API reloaded the list after the partial result');
+      assert.equal(useStore.getState().messages[0].unread_count, 1);
+      assert.deepEqual(flags(), [true, true, false, false]);
+      assert.deepEqual(idsSentTo(/bulk-read/), ['a-old-22', extra.id]);
+    } finally {
+      delete ROUTES['/mail/messages/bulk-read'];
+    }
+  });
+
+  test('a member explicitly marked unread while the conversation loads stays unread', async () => {
+    const row = { ...conversation(23), is_read: true };
+    const path = '/mail/thread?id=thr-23&folder=INBOX';
+    const members = ROUTES[path][1].messages;
+    members[1].is_read = true;
+    members.push({ ...members[0], id: 'a-oldest-23' });
+    await start([row]);
+    const { api } = await import('../utils/api.js');
+    const fetch = globalThis.fetch;
+    let release;
+    globalThis.fetch = (url, opts) => String(url).endsWith(path)
+      ? new Promise(resolve => { release = () => resolve(fetch(url, opts)); })
+      : fetch(url, opts);
+    try {
+      await React.act(async () => draggableIn(row.id).click());
+      assert.equal(typeof release, 'function');
+      await React.act(async () => { await api.bulkRead(['a-old-23'], false); });
+      await React.act(async () => { release(); });
+      await settle();
+      assert.deepEqual(CALLS.filter(c => /bulk-read/.test(c.path)).map(c => c.body), [
+        { ids: ['a-old-23'], read: false }, { ids: ['a-oldest-23'], read: true },
+      ]);
+      assert.equal(useStore.getState().messages[0].unread_count, 1);
+    } finally {
+      globalThis.fetch = fetch;
+    }
+  });
+
+  test('a thread response after sign-out never calls mark-read', async () => {
+    const row = conversation(24);
+    const path = '/mail/thread?id=thr-24&folder=INBOX';
+    await start([row]);
+    const originalUser = useStore.getState().user;
+    await React.act(async () => useStore.setState({ user: { id: 'before-sign-out' } }));
+    const fetch = globalThis.fetch;
+    let release;
+    globalThis.fetch = (url, opts) => String(url).endsWith(path)
+      ? new Promise(resolve => { release = () => resolve(fetch(url, opts)); })
+      : fetch(url, opts);
+    try {
+      await React.act(async () => draggableIn(row.id).click());
+      assert.equal(typeof release, 'function');
+      await React.act(async () => useStore.setState({ user: null }));
+      await React.act(async () => { release(); });
+      await settle();
+      assert.deepEqual(idsSentTo(/bulk-read/), []);
+    } finally {
+      globalThis.fetch = fetch;
+      await React.act(async () => useStore.setState({ user: originalUser }));
+    }
   });
 
   test('star sends only the row account\'s copies', async () => {

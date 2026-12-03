@@ -62,6 +62,7 @@ test('already-seen arrivals do not inflate badges; count events update without r
   } finally {
     await React.act(async () => root.unmount());
     api.getUnreadCounts = original;
+    useStore.getState().setLocked(true);
     dom.window.close();
   }
 });

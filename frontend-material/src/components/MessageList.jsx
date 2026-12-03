@@ -42,6 +42,7 @@ import {
 } from '../utils/gtd.js';
 import { formatDate, formatDateTime, formatSnoozeUntil } from '../utils/formatDate.js';
 import { SNOOZED_FOLDER, unsnooze, changeSnooze, refreshCounts } from '../utils/snoozeActions.js';
+import { isThreadedList, listRowKey, uniqueListRows } from '../utils/listRows.js';
 import { advanceSelectionAfterRemoval, registerRowOpener } from '../utils/listSelection.js';
 import { pickMessageReplyAlias, resolveReplyRecipients, openReplyFromMessage, openForwardFromMessage, openForwardAsAttachmentFromMessage } from '../utils/composeFromMessage.js';
 import { selectedMessage, markMessageUnread } from '../utils/messageHotkeys.js';
@@ -62,6 +63,7 @@ import { shortcutBus } from '../utils/shortcutBus.js';
 import { createLatestRequest } from '../utils/latestRequest.js';
 import { refreshListWindow, createTrailingRefresh } from '../utils/listRefresh.js';
 import { applyReadGuard as guardReads, clearReadGuard, failMarkRead, setPending, settleMarkRead } from '../utils/pendingReads.js';
+import { readIntentSince, releaseReadIntent, reserveReadIntent } from '../utils/readOrder.js';
 import { applyDeleteGuard, clearDeleteGuard, clearPendingDelete, setCompletedDelete, setPendingDelete, threadDeleteGuardKey } from '../utils/pendingDeletes.js';
 import {
   archiveInChunks,
@@ -642,7 +644,12 @@ function MailboxList({ searchHost }) {
             const activeId = useStore.getState().selectedMessageId;
             if (unreadOnly && activeId && !msgs.some(m => m.id === activeId)) {
               const kept = useStore.getState().messages.find(m => m.id === activeId);
-              if (kept) msgs = [kept, ...msgs];
+              if (kept) {
+                const threaded = isThreadedList(state);
+                const key = listRowKey(kept, threaded);
+                const at = Math.max(0, msgs.findIndex(row => listRowKey(row, threaded) === key));
+                msgs = uniqueListRows([...msgs.slice(0, at), kept, ...msgs.slice(at)], threaded);
+              }
             }
             setMessages(msgs);
             if (sm === 'paginated') {
@@ -941,10 +948,11 @@ function MailboxList({ searchHost }) {
     return () => window.removeEventListener('mailflow:sync_done', handler);
   }, []);
 
+  const listThreaded = isThreadedList({ threadedView, selectedFolder }, { search: !!searchQuery.trim() });
   const isThreadListRow = useCallback((message) => {
     const messageCount = Number.parseInt(message.message_count, 10);
-    return threadedView && !searchQuery.trim() && message.thread_id && messageCount > 1;
-  }, [threadedView, searchQuery]);
+    return listThreaded && message.thread_id && messageCount > 1;
+  }, [listThreaded]);
 
   // Resolves the sub-messages a thread-wide action applies to. Defaults to the server rather
   // than the expansion-time cache: a thread gains messages while you look at it, and acting on
@@ -1538,7 +1546,10 @@ function MailboxList({ searchHost }) {
     selectedAccountId, selectedFolder, searchQuery, activeCategory, unreadOnly, listOrderKey, currentPage, clearSelection]);
 
   // Derived from store — must be declared before callbacks that use it in dependency arrays
-  const displayMessages = searchQuery.trim() ? searchResults : messages;
+  const displayMessages = useMemo(
+    () => uniqueListRows(searchQuery.trim() ? searchResults : messages, listThreaded),
+    [searchQuery, searchResults, messages, listThreaded],
+  );
 
   // Folder search results — shown at the top when searching with a plain query
   // (no special operator prefixes like from:, to:, subject:, has:, is:)
@@ -2087,6 +2098,7 @@ function MailboxList({ searchHost }) {
 
   // Keep refs to bulk handlers so the shortcut effect (registered once) is never stale
   const contextActionRef = useRef(null);
+  const markReadOnOpenRef = useRef(null);
   // handleContextAction is not memoized, so refresh the ref every render.
   useEffect(() => { contextActionRef.current = handleContextAction; });
   const bulkDeleteRef    = useRef(handleBulkDelete);
@@ -2102,34 +2114,6 @@ function MailboxList({ searchHost }) {
   useEffect(() => {
     const getState = () => useStore.getState();
 
-    const markRead = (msg) => {
-      if (msg.is_read) return;
-      const { updateMessage, decrementUnread, incrementUnread, adjustCategoryCount, markReadBehavior, markReadDelay } = getState();
-      if (markReadBehavior === 'manual') return;
-      cancelScheduledMarkRead(autoMarkReadTimerRef.current);
-      autoMarkReadTimerRef.current = null;
-      const doMarkRead = () => {
-        updateMessage(msg.id, { is_read: true });
-        decrementUnread(msg.account_id);
-        adjustCategoryCount(msg.category, -1);
-        const token = setPending(msg.id, msg.account_id);
-        api.bulkRead([msg.id], true)
-          .then(() => settleMarkRead(msg.id, msg.account_id, token))
-          .catch(e => {
-            console.error('markRead failed:', e.message);
-            if (!failMarkRead(msg.id, token)) return;
-            updateMessage(msg.id, { is_read: false });
-            incrementUnread(msg.account_id);
-            adjustCategoryCount(msg.category, 1);
-          });
-      };
-      if (markReadBehavior === 'delay') {
-        autoMarkReadTimerRef.current = scheduleMarkReadTimer(msg.id, doMarkRead, (markReadDelay || 1) * 1000);
-      } else {
-        doMarkRead();
-      }
-    };
-
     const onNext = () => {
       const { messages, searchResults, searchQuery, selectedMessageId } = getState();
       const pool = searchQuery.trim() ? searchResults : messages;
@@ -2137,7 +2121,7 @@ function MailboxList({ searchHost }) {
       const idx = pool.findIndex(m => m.id === selectedMessageId);
       const next = pool[idx + 1] ?? pool[0];
       selectListedMessage(useStore, next.id);
-      markRead(next);
+      markReadOnOpenRef.current?.(next);
     };
 
     const onPrev = () => {
@@ -2147,13 +2131,14 @@ function MailboxList({ searchHost }) {
       const idx = pool.findIndex(m => m.id === selectedMessageId);
       const prev = idx <= 0 ? pool[pool.length - 1] : pool[idx - 1];
       selectListedMessage(useStore, prev.id);
-      markRead(prev);
+      markReadOnOpenRef.current?.(prev);
     };
 
     const onOpen = () => {
       const { messages, selectedMessageId } = getState();
       if (selectedMessageId || !messages.length) return;
       selectListedMessage(useStore, messages[0].id);
+      markReadOnOpenRef.current?.(messages[0]);
     };
 
     const onSelect = () => {
@@ -2757,15 +2742,95 @@ function MailboxList({ searchHost }) {
   };
   useEffect(() => registerRowOpener(row => rowOpenerRef.current?.(row)), []);
 
+  const markConversationReadOnOpen = async (message) => {
+    const userId = useStore.getState().user?.id;
+    const isCurrentSession = () => {
+      const { user, isLocked } = useStore.getState();
+      return user?.id === userId && !isLocked;
+    };
+    const intent = reserveReadIntent();
+    try {
+      const members = await resolveMessagesForThreadAction(message);
+      if (!isCurrentSession()) return;
+      // A failed lookup falls back to the list row. Its aggregate is not a message state.
+      if (members.length === 1 && members[0] === message) return;
+      const unread = guardReads(members).filter(msg => !msg.is_read);
+      if (!unread.length) return;
+
+      const setRead = (targets, read) => {
+        if (!targets.length) return;
+        const ids = new Set(targets.map(msg => msg.id));
+        const state = useStore.getState();
+        const row = state.messages.find(msg => msg.id === message.id);
+        if (row) {
+          const delta = read ? -targets.length : targets.length;
+          const unreadCount = Number.parseInt(row.unread_count, 10) || 0;
+          updateMessage(row.id, {
+            is_read: ids.has(row.id) ? read : row.is_read,
+            unread_count: Math.max(0, unreadCount + delta),
+          });
+        }
+        const cached = useStore.getState().threadMessages[message.thread_id];
+        if (cached) setThreadMessages(message.thread_id, cached.map(msg => (
+          ids.has(msg.id) ? { ...msg, is_read: read } : msg
+        )));
+        for (const msg of targets) {
+          if (read) decrementUnread(msg.account_id);
+          else incrementUnread(msg.account_id);
+          adjustCategoryCount(msg.category, read ? -1 : 1);
+        }
+      };
+
+      // The bulk endpoint accepts up to 500 ids per request.
+      for (let offset = 0; offset < unread.length && isCurrentSession(); offset += 500) {
+        const batch = unread.slice(offset, offset + 500).filter(msg => !readIntentSince(msg.id, intent));
+        if (!batch.length) continue;
+        const tokens = batch.map(msg => {
+          cancelScheduledMarkReadFor(msg.id);
+          return setPending(msg.id, msg.account_id);
+        });
+        setRead(batch, true);
+        try {
+          await api.bulkRead(batch.map(msg => msg.id), true, { since: intent });
+          batch.forEach((msg, i) => settleMarkRead(msg.id, msg.account_id, tokens[i]));
+        } catch (error) {
+          console.error('Conversation read failed:', error.message);
+          // A partial NAVER response explicitly identifies the members that did save.
+          const confirmed = new Set(error.code === 'IMAP_READ_UNCONFIRMED' ? error.updated : []);
+          const failed = batch.filter((msg, i) => {
+            if (confirmed.has(msg.id)) {
+              settleMarkRead(msg.id, msg.account_id, tokens[i]);
+              return false;
+            }
+            return failMarkRead(msg.id, tokens[i]);
+          });
+          if (isCurrentSession()) setRead(failed, false);
+        }
+      }
+    } catch (error) {
+      console.error('Failed to load the conversation to mark it read:', error.message);
+    } finally {
+      releaseReadIntent(intent);
+    }
+  };
+
   // Mark a message read when it is opened, honoring the manual/delay/instant setting.
   // Shared by the main-pane selection (handleSelect) and the detached-window open
   // path (#219) so both routes behave identically.
   const markMessageReadOnOpen = (message) => {
     cancelScheduledMarkRead(autoMarkReadTimerRef.current);
     autoMarkReadTimerRef.current = null;
-    if (message.is_read || markReadBehavior === 'manual') return;
+    if (markReadBehavior === 'manual') return;
+    // A read head (often a sent reply) can still represent unread messages.
+    const othersUnread = isThreadListRow(message)
+      && Number.parseInt(message.unread_count, 10) > (message.is_read ? 0 : 1);
+    if (message.is_read && !othersUnread) return;
     const prevUnread = message.unread_count;
     const doMarkRead = () => {
+      if (othersUnread) {
+        void markConversationReadOnOpen(message);
+        return;
+      }
       updateMessage(message.id, { is_read: true, unread_count: 0 });
       decrementUnread(message.account_id);
       adjustCategoryCount(message.category, -1);
@@ -2785,11 +2850,13 @@ function MailboxList({ searchHost }) {
         });
     };
     if (markReadBehavior === 'delay') {
-      autoMarkReadTimerRef.current = scheduleMarkReadTimer(message.id, doMarkRead, markReadDelay * 1000);
+      autoMarkReadTimerRef.current = scheduleMarkReadTimer(message.id, doMarkRead, (markReadDelay || 1) * 1000);
     } else {
       doMarkRead();
     }
   };
+
+  markReadOnOpenRef.current = markMessageReadOnOpen;
 
   // Open a message in a detached floating window (#219). Warms the body cache and marks
   // it read (like a normal open) without disturbing the main-pane selection.
@@ -3671,9 +3738,9 @@ function MailboxList({ searchHost }) {
           </div>
         )}
 
-        {threadedView && !searchQuery.trim() ? (
+        {listThreaded ? (
           displayMessages.map(message => {
-            const tid = message.thread_id || message.id;
+            const tid = listRowKey(message, true);
             const swipeLeftAction = swipeActions?.left || 'archive';
             const swipeRightAction = swipeActions?.right || 'markRead';
             return (
@@ -3731,7 +3798,7 @@ function MailboxList({ searchHost }) {
             const swipeRightAction = swipeActions?.right || 'markRead';
             return (
               <MessageRow
-                key={message.id}
+                key={listRowKey(message, false)}
                 message={message}
                 selected={isSelectedRow(message, selectedMessageId, selectedMid, selectedAcct)}
                 lastViewed={lastViewedMessageId === message.id && selectedMessageId !== message.id}

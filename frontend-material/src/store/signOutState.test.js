@@ -100,14 +100,16 @@ test('nor the settings held only in memory', () => {
     blockRemoteImages: false, imageWhitelist: { addresses: ['sender@example.invalid'], domains: [] },
     hiddenFolders: { 'acct-a': ['HR'] }, shortcuts: { archive: 'z' }, autoLockMinutes: 5,
     categorizationEnabled: true, gtdPetSlug: 'cat',
-    autoOpenReplyDrafts: true, afterRemove: 'list', darkEmailBodies: false,
+    autoOpenReplyDrafts: true, afterRemove: 'list', darkEmailBodies: false, autosaveDrafts: false,
     favoriteFolders: [{ accountId: 'acct-a', path: 'HR' }], recentFolders: [{ accountId: 'acct-a', path: 'HR' }],
     defaultSender: 'account:acct-a', collapsedFolders: ['acct-a:HR'], expandedAccounts: { 'acct-a': true },
   };
   useStore.setState(settings);
+  localStorage.setItem('mailflow_autosave_drafts', 'false');
   sessionExpires();
   s().setUser({ id: 'bob' });
   assertDefaults(settings);
+  assert.equal(localStorage.getItem('mailflow_autosave_drafts'), null);
 });
 
 test('dark email bodies start on, for whoever has not chosen', () => {

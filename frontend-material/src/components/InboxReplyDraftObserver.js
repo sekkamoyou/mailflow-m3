@@ -42,6 +42,8 @@ export default function InboxReplyDraftObserver({ lookupDelayMs = 350 }) {
           for (const [id, status] of Object.entries(result.indicators || {}))
             useStore.getState().setReplyDraftStatus(id, status, 'cached', replyDraftRevision);
         }
+        // A completed lookup can retire any stale indicators it did not replace.
+        useStore.getState().dropStaleReplyDrafts(ids, replyDraftRevision);
       } catch { /* Synced indicators are hints; explicit opening reports lookup errors. */ }
     };
     load();

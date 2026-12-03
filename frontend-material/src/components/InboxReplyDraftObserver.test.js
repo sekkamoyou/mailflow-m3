@@ -65,6 +65,21 @@ test('default selection and refresh use only synced indicators and leave compose
   assert.equal(live, 0);
 });
 
+test('refresh keeps a reply marker while its replacement is pending, then clears an omitted draft', async () => {
+  await reset();
+  await mount();
+  assert.equal(useStore.getState().replyDrafts['0'].exists, true);
+
+  const cached = deferred();
+  api.getReplyDraftIndicators = () => cached.promise;
+  await React.act(async () => useStore.getState().invalidateReplyDrafts());
+  assert.equal(useStore.getState().replyDrafts['0'].exists, true);
+
+  await React.act(async () => cached.resolve({ indicators: { '1': { exists: true } } }));
+  assert.equal(useStore.getState().replyDrafts['0'], undefined);
+  assert.equal(useStore.getState().replyDrafts['1'].exists, true);
+});
+
 test('slow cached batches cannot resurrect a newer live absence', async () => {
   await reset({ autoOpenReplyDrafts: true }); const cached = deferred();
   api.getReplyDraftIndicators = () => cached.promise;

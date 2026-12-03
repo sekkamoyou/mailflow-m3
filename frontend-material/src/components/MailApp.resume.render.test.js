@@ -22,7 +22,6 @@ const STUBS = {
   '/components/Sidebar.jsx': 'import React from "react"; export default function Sidebar({ expandedRail }) { return React.createElement("div", { "data-expanded-rail": expandedRail ? "true" : undefined }); }',
   '/components/MessageList.jsx': 'import React from "react"; export default function MessageList() { return React.createElement("div", { "data-list-stub": "" }); }',
   '/components/ReadingPane.jsx': 'import React from "react"; export default function ReadingPane() { return React.createElement("div", { "data-reader-stub": "", "data-reader-focus": "", tabIndex: -1 }, React.createElement("button", { "data-reader-back": "" })); }',
-  '/components/NotificationToasts.jsx': 'export default function NotificationToasts() { return null; }',
   '/components/CommandPalette.jsx': 'export default function CommandPalette() { return null; }',
   '/components/ComposeModal.jsx': 'export default function ComposeModal() { return null; }',
   '/components/ContactsPage.jsx': 'export default function ContactsPage() { return null; }',
@@ -212,6 +211,40 @@ test('switching between split and mobile keeps the active reader and its list mo
   } finally {
     await resize(originalWidth);
     await React.act(async () => useStore.setState({ layout, selectedMessageId }));
+  }
+});
+
+test('Undo remains available over the hidden desktop list until its original deadline', async t => {
+  const { layout, selectedMessageId, showContacts } = useStore.getState();
+  const undone = t.mock.fn();
+  const undoButton = () => document.querySelector('.material-snackbar .md-snackbar-action');
+  try {
+    await React.act(async () => {
+      useStore.setState({ layout: 'list', selectedMessageId: 'test-message', showContacts: false });
+      useStore.getState().addNotification({ title: 'Archived', onUndo: undone });
+    });
+    const list = document.querySelector('[data-list-stub]');
+    assert.equal(list.parentElement.style.display, 'none');
+    const firstButton = undoButton();
+    assert.ok(firstButton);
+
+    await React.act(async () => t.mock.timers.tick(4499));
+    assert.equal(undoButton(), firstButton);
+    await React.act(async () => firstButton.click());
+    assert.equal(undone.mock.callCount(), 1);
+    assert.equal(undoButton(), null);
+
+    await React.act(async () => {
+      useStore.getState().addNotification({ title: 'Moved', onUndo: undone });
+      useStore.setState({ showContacts: true });
+    });
+    assert.equal(list.parentElement.parentElement.style.display, 'none');
+    assert.ok(undoButton());
+    await React.act(async () => t.mock.timers.tick(4500));
+    assert.equal(undoButton(), null);
+    assert.equal(undone.mock.callCount(), 1);
+  } finally {
+    await React.act(async () => useStore.setState({ layout, selectedMessageId, showContacts, notifications: [] }));
   }
 });
 
