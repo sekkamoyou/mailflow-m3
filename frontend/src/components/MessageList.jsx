@@ -21,6 +21,7 @@ import { useHoverPrefetch } from '../hooks/useHoverPrefetch.js';
 import ContextMenu from './ContextMenu.jsx';
 import RowHoverActions from './RowHoverActions.jsx';
 import UndoBar from './UndoBar.jsx';
+import { useUndoBarHost } from '../hooks/useUndoBarHost.js';
 import ScheduledList from './ScheduledList.jsx';
 import { SCHEDULED_VIEW } from '../utils/scheduledCompose.js';
 import { applyListOrder, isSortableList, listOrderFor } from '../utils/listSort.js';
@@ -35,10 +36,11 @@ import {
 } from '../utils/gtd.js';
 import { formatDate, formatDateTime, formatSnoozeUntil } from '../utils/formatDate.js';
 import { SNOOZED_FOLDER, unsnooze, changeSnooze, refreshCounts } from '../utils/snoozeActions.js';
+import { listRowKey, uniqueListRows } from '../utils/listRows.js';
 import { advanceSelectionAfterRemoval, registerRowOpener } from '../utils/listSelection.js';
 import { pickMessageReplyAlias, resolveReplyRecipients, openReplyFromMessage, openForwardFromMessage, openForwardAsAttachmentFromMessage } from '../utils/composeFromMessage.js';
 import { selectedMessage, markMessageUnread } from '../utils/messageHotkeys.js';
-import { cancelScheduledMarkRead, cancelScheduledMarkReadFor, scheduleMarkReadTimer } from '../utils/markRead.js';
+import { applyMarkRead, cancelScheduledMarkRead, cancelScheduledMarkReadFor, scheduleMarkReadTimer } from '../utils/markRead.js';
 import { saveSenderCategory } from '../utils/senderCategory.js';
 import SenderAvatarImage from './SenderAvatarImage.jsx';
 import FolderPathLabel from './FolderPathLabel.jsx';
@@ -231,6 +233,7 @@ function MailboxList() {
   const searchFolder = (!isUnified && !searchAllFolders) ? selectedFolder : undefined;
   const searchPageSize = Math.max(1, Math.min(Number(pageSize) || 50, 200));
   const undoableNotifications = notifications.filter(n => n.onUndo);
+  const undoBarHost = useUndoBarHost();
 
   const currentLayout = LAYOUTS[layout] || LAYOUTS.comfortable;
   const isColumn = currentLayout.direction === 'column';
@@ -632,7 +635,14 @@ function MailboxList() {
             const activeId = useStore.getState().selectedMessageId;
             if (unreadOnly && activeId && !msgs.some(m => m.id === activeId)) {
               const kept = useStore.getState().messages.find(m => m.id === activeId);
-              if (kept) msgs = [kept, ...msgs];
+              // A conversation is listed under its newest unread message, so once the open one is
+              // read the server lists the conversation under another of its messages. The open row
+              // goes where that one is, and the newer of the two stays (utils/listRows.js).
+              if (kept) {
+                const threaded = params.threaded === 'true';
+                const at = Math.max(0, msgs.findIndex(m => listRowKey(m, threaded) === listRowKey(kept, threaded)));
+                msgs = uniqueListRows([...msgs.slice(0, at), kept, ...msgs.slice(at)], threaded);
+              }
             }
             setMessages(msgs);
             if (sm === 'paginated') {
@@ -1552,7 +1562,11 @@ function MailboxList() {
   }, []);
 
   // Derived from store — must be declared before callbacks that use it in dependency arrays
-  const displayMessages = searchQuery.trim() ? searchResults : messages;
+  const listThreaded = threadedView && !searchQuery.trim();
+  const displayMessages = useMemo(
+    () => uniqueListRows(searchQuery.trim() ? searchResults : messages, listThreaded),
+    [searchQuery, searchResults, messages, listThreaded],
+  );
 
   // Folder search results — shown at the top when searching with a plain query
   // (no special operator prefixes like from:, to:, subject:, has:, is:)
@@ -2769,10 +2783,23 @@ function MailboxList() {
   const markMessageReadOnOpen = (message) => {
     cancelScheduledMarkRead(autoMarkReadTimerRef.current);
     autoMarkReadTimerRef.current = null;
-    if (message.is_read || markReadBehavior === 'manual') return;
+    if (markReadBehavior === 'manual') return;
+    // A conversation row counts every unread message in it, and its own, the newest, is often the
+    // reader's reply, already read. Opening it reads them all: reading the row's own alone left the
+    // rest unread on the server while the row showed none, until the next refresh (a reply's Sent
+    // copy arriving, typically) drew it unread again.
+    const othersUnread = isThreadListRow(message)
+      && Number.parseInt(message.unread_count, 10) > (message.is_read ? 0 : 1);
+    if (message.is_read && !othersUnread) return;
     const prevUnread = message.unread_count;
     const doMarkRead = () => {
       updateMessage(message.id, { is_read: true, unread_count: 0 });
+      if (othersUnread) {
+        resolveMessagesForThreadAction(message)
+          .then(msgs => msgs.forEach(m => { if (m.id !== message.id) applyMarkRead(m); }))
+          .catch(e => console.error('Failed to load the conversation to mark it read:', e.message));
+      }
+      if (message.is_read) return;
       decrementUnread(message.account_id, inboxShare(message));
       adjustCategoryCount(message.category, -inboxShare(message));
       const token = setPending(message.id, message.account_id);
@@ -4286,9 +4313,9 @@ function MailboxList() {
           </div>
         )}
 
-        {threadedView && !searchQuery.trim() ? (
+        {listThreaded ? (
           displayMessages.map(message => {
-            const tid = message.thread_id || message.id;
+            const tid = listRowKey(message, true);
             const swipeLeftAction = swipeActions?.left || 'archive';
             const swipeRightAction = swipeActions?.right || 'markRead';
             return (
@@ -4344,7 +4371,7 @@ function MailboxList() {
             const swipeRightAction = swipeActions?.right || 'markRead';
             return (
               <MessageRow
-                key={message.id}
+                key={listRowKey(message, false)}
                 message={message}
                 selected={isSelectedRow(message, selectedMessageId, selectedMid, selectedAcct)}
                 lastViewed={lastViewedMessageId === message.id && selectedMessageId !== message.id}
@@ -4548,8 +4575,8 @@ function MailboxList() {
         )}
       </div>
 
-      {/* Undo bar — anchored to the bottom of the list panel on desktop */}
-      {!isMobile && undoableNotifications.map((n, i) => (
+      {/* Undo bar — anchored to the bottom of the list panel on desktop, while it is on screen */}
+      {undoBarHost === 'list' && undoableNotifications.map((n, i) => (
         <UndoBar
           key={n.id}
           notification={n}

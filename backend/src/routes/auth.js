@@ -718,7 +718,10 @@ export async function patchPreferences(req, res) {
           autoLockMinutes, showMobileAvatars, gravatarAvatars, folderSyncInterval,
           folderOrder, senderFavicons, showMessagePreviews, defaultSender,
           conversationMode, hoverActionSet, autoOpenReplyDrafts, afterRemove, darkEmailBodies, listSort,
-          timeFormat, sessionDays } = req.body;
+          timeFormat, sessionDays, autosaveDrafts } = req.body;
+  if (autosaveDrafts !== undefined && typeof autosaveDrafts !== 'boolean') {
+    return res.status(400).json({ error: 'autosaveDrafts must be a boolean' });
+  }
   if (autoOpenReplyDrafts !== undefined && typeof autoOpenReplyDrafts !== 'boolean') {
     return res.status(400).json({ error: 'autoOpenReplyDrafts must be a boolean' });
   }
@@ -854,6 +857,7 @@ export async function patchPreferences(req, res) {
       || CASE WHEN $49::text IS NOT NULL THEN jsonb_build_object('timeFormat', $49::text) ELSE '{}'::jsonb END
       || CASE WHEN $50::int IS NOT NULL THEN jsonb_build_object('sessionDays', $50::int) ELSE '{}'::jsonb END
       || CASE WHEN $51::jsonb IS NOT NULL THEN jsonb_build_object('pushPriorities', COALESCE(preferences->'pushPriorities', '{}'::jsonb) || $51::jsonb) ELSE '{}'::jsonb END
+      || CASE WHEN $52::boolean IS NOT NULL THEN jsonb_build_object('autosaveDrafts', $52::boolean) ELSE '{}'::jsonb END
     WHERE id = $1
   `, [req.session.userId, theme ?? null, font ?? null, layout ?? null, notificationSound ?? null,
       pageSize ?? null, scrollMode ?? null, syncInterval ?? null,
@@ -866,7 +870,7 @@ export async function patchPreferences(req, res) {
       showMobileAvatars ?? null, gravatarAvatars ?? null, folderSyncIntervalVal, folderOrderJson, senderFaviconsVal,
       showMessagePreviews ?? null, defaultSenderVal, conversationModeVal, hoverActionSetJson, autoOpenReplyDrafts ?? null,
       afterRemoveVal, darkEmailBodies ?? null, listSortJson, timeFormatVal, sessionDaysVal,
-      req.body.pushPriorities === undefined ? null : JSON.stringify(req.body.pushPriorities)]);
+      req.body.pushPriorities === undefined ? null : JSON.stringify(req.body.pushPriorities), autosaveDrafts ?? null]);
 
   if (sessionDaysVal != null) {
     rememberSessionDays(req.session.userId, sessionDaysVal);

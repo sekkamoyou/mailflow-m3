@@ -227,6 +227,37 @@ describe('PATCH /auth/preferences autoOpenReplyDrafts', () => {
   });
 });
 
+describe('PATCH /auth/preferences autosaveDrafts (#810)', () => {
+  for (const value of [true, false]) it(`persists explicit ${value}`, async () => {
+    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+    await patchPreferences({ session: { userId: 'user-1' }, body: { autosaveDrafts: value } }, res);
+    expect(query.mock.calls[0][0]).toContain("jsonb_build_object('autosaveDrafts', $52::boolean)");
+    expect(query.mock.calls[0][1][51]).toBe(value);
+  });
+  it('keeps notification priorities and draft autosaving in distinct parameters on the same patch', async () => {
+    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+    await patchPreferences({ session: { userId: 'user-1' }, body: {
+      pushPriorities: { newsletter: 'normal' }, autosaveDrafts: false,
+    } }, res);
+    const [sql, params] = query.mock.calls[0];
+    expect(sql).toContain("COALESCE(preferences->'pushPriorities', '{}'::jsonb) || $51::jsonb");
+    expect(sql).toContain("jsonb_build_object('autosaveDrafts', $52::boolean)");
+    expect(params.slice(50)).toEqual(['{"newsletter":"normal"}', false]);
+    expect(res.json).toHaveBeenCalledWith({ ok: true });
+  });
+  it('leaves it alone when not sent', async () => {
+    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+    await patchPreferences({ session: { userId: 'user-1' }, body: { theme: 'dark' } }, res);
+    expect(query.mock.calls[0][1][51]).toBeNull();
+  });
+  it.each(['false', 0, null])('rejects %p without a write', async (value) => {
+    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+    await patchPreferences({ session: { userId: 'user-1' }, body: { autosaveDrafts: value } }, res);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(query).not.toHaveBeenCalled();
+  });
+});
+
 describe('PATCH /auth/preferences afterRemove (#572)', () => {
   it.each(['next', 'previous', 'list'])('stores %s', async (value) => {
     const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
