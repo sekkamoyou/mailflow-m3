@@ -1,6 +1,6 @@
 import MessageClassification from './MessageClassification.jsx';
 import { MaterialButton } from '../material/controls.jsx';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api } from '../utils/api.js';
 import { useTranslation } from 'react-i18next';
 import { useStore } from '../store/index.js';
@@ -40,7 +40,7 @@ import {
 // Design from #317 by YunQue0912.
 // `onUpdate(id, patch)` applies a flag change to the conversation's own copy of the message and to
 // the list's, since the pane holds the thread apart from the list.
-export default function ConversationMessageCard({ message, expanded, onToggle, onUpdate, aiStatus = null, aiReplyEnabled = false, selected = false, preview = false }) {
+export default function ConversationMessageCard({ message, expanded, onToggle, onUpdate, onHeadingTranslation, aiStatus = null, aiReplyEnabled = false, selected = false, preview = false }) {
   const { t } = useTranslation();
   const accounts = useStore(s => s.accounts);
   const openCompose = useStore(s => s.openCompose);
@@ -73,9 +73,15 @@ export default function ConversationMessageCard({ message, expanded, onToggle, o
   const shownDark = bodyDark && !darkRefused;
   const [loading, setLoading] = useState(false);
   const aiEnabled = Boolean(aiStatus?.enabled && aiStatus?.features?.summarize);
-  const { displayBody, frameTranslation, controls: translationControls } = useMessageBodyTranslation({
-    active: expanded && !preview && !loading && !error, aiStatus, messageId: message.id, body,
+  const subject = message.subject || '';
+  const { displaySubject, displayBody, frameTranslation, controls: translationControls } = useMessageBodyTranslation({
+    active: expanded && !preview && !loading && !error, aiStatus, messageId: message.id, body, subject,
   });
+  useLayoutEffect(() => {
+    if (!onHeadingTranslation || displaySubject === subject) return;
+    onHeadingTranslation({ id: message.id, subject: displaySubject });
+    return () => onHeadingTranslation(null);
+  }, [displaySubject, subject, message.id, onHeadingTranslation]);
   const iframeRef = useRef(null);
   const emailScaleRef = useRef(1);
   const remoteRequestedRef = useRef(null);
@@ -348,6 +354,11 @@ export default function ConversationMessageCard({ message, expanded, onToggle, o
 
       {expanded && (
         <div style={{ padding: '0 12px 12px' }}>
+          {!onHeadingTranslation && displaySubject && displaySubject !== '(no subject)' && (
+            <div className="material-conversation-message-subject" style={{
+              marginBottom: 8, fontSize: 'var(--md-sys-typescale-body-large-size)', fontWeight: 600, overflowWrap: 'anywhere',
+            }}>{displaySubject}</div>
+          )}
           <MessageClassification message={message} />
           {/* The reading pane's toolbar, from the same buttons in the same order (#650), less what the
               conversation's own bar does for all of it. Reply and forward are per message, not per

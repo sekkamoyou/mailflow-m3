@@ -240,8 +240,9 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
   const [showTodoistModal, setShowTodoistModal] = useState(false);
   const [aiStatus, setAiStatus] = useState(null);
   const aiSummariesEnabled = aiStatus?.enabled && aiStatus?.features?.summarize;
-  const { displayBody, frameTranslation, controls: translationControls } = useMessageBodyTranslation({
+  const { displaySubject, displayBody, frameTranslation, controls: translationControls } = useMessageBodyTranslation({
     active: !loadingBody && !bodyError, aiStatus, messageId: selectedMessageId, body, renderHtml: USE_DIV_RENDER,
+    subject: resolvedSubject || message?.subject || '',
   });
   // Per-action results for the current message: { [actionKey]: { status, text, label } }.
   // status: 'loading' | 'done' | 'error'. Restored from localStorage on message change.
@@ -1360,7 +1361,7 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
             fontSize: 'var(--md-sys-typescale-body-medium-size)', fontWeight: 500, color: 'var(--text-primary)',
             overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
           }}>
-            {message?.subject || ''}
+            {displaySubject}
           </div>
           <MaterialButton variant="icon"
             disabled={!hasPrev}
@@ -1537,7 +1538,7 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
       >
       <div className="material-reader-content" style={{ padding: isMobile ? '12px 0 0' : '24px 28px 0' }}>
 
-        <MessageSenderCard message={message} body={body} isMobile={isMobile} resolvedSubject={resolvedSubject}
+        <MessageSenderCard message={message} body={body} isMobile={isMobile} resolvedSubject={displaySubject}
           onSpamExplain={setSpamExplainMessageId} />
 
         {/* Attachments */}

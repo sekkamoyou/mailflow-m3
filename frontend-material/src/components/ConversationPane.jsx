@@ -91,6 +91,7 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
   // The conversation the cards on screen belong to, set when its fetch lands (the stack's key).
   const [loadedConversation, setLoadedConversation] = useState(null);
   const [aiStatus, setAiStatus] = useState(null);
+  const [translatedHeading, setTranslatedHeading] = useState(null);
 
   useEffect(() => {
     api.ai.status().then(setAiStatus).catch(() => {});
@@ -335,6 +336,7 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
     || newestConversationMessage(inAccount(messages, accountId));
   const headerContext = { message: headerMessage, account: accounts.find(account => account.id === headerMessage?.account_id) };
   const hasBackBar = isMobile || listFirst;
+  const latest = newestConversationMessage(messages);
   const mobileBackBar = hasBackBar && (
     <div className="material-reader-back-bar" style={{
       display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8,
@@ -357,7 +359,7 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
         fontSize: 'var(--md-sys-typescale-body-medium-size)', fontWeight: 500, color: 'var(--text-primary)',
         overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
       }}>
-        {newestConversationMessage(messages)?.subject || ''}
+        {(translatedHeading?.id === latest?.id ? translatedHeading?.subject : latest?.subject) || ''}
       </div>
       {headerMessage && <HeaderTags key={headerMessage.id} messageId={headerMessage.id} />}
       {headerMessage && <PluginSlot name="message-header-meta" ctx={headerContext} />}
@@ -478,6 +480,7 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
             selected={message.id === focusedId}
             onToggle={toggle}
             onUpdate={updateConversationMessage}
+            onHeadingTranslation={hasBackBar && message.id === latest?.id ? setTranslatedHeading : undefined}
             aiStatus={aiStatus}
             aiReplyEnabled={aiReplyEnabled}
           />

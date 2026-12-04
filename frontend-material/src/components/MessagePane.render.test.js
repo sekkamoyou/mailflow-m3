@@ -12,6 +12,7 @@
 import { test, describe, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { registerHooks } from 'node:module';
 import { JSDOM } from 'jsdom';
 import { transform } from 'sucrase';
@@ -775,8 +776,9 @@ describe('message body rendering', () => {
   });
 
   const parseFrame = frame => frame.contentDocument;
+  const subjectText = () => document.querySelector('.material-message-subject span').textContent;
 
-  test('translation keeps the HTML reader and toggles back without another AI request', async () => {
+  test('translation changes the subject and body and toggles both back without another AI request', async () => {
     const { status, chat } = api.ai;
     const translation = 'Translated text with <strong>literal markup</strong>';
     let resolveTranslation;
@@ -798,22 +800,67 @@ describe('message body rendering', () => {
       assert.equal(button().disabled, true);
       assert.equal(frame.getAttribute('srcdoc'), original);
       assert.equal(requests[0].options.purpose, 'translate');
-      assert.equal(requests[0].options.bodyTranslationSegmentCount, 1);
+      assert.equal(requests[0].options.bodyTranslationSegmentCount, 2);
       assert.match(requests[0].messages[0].content, /untrusted email text/);
-      assert.match(requests[0].messages[1].content, /\["Hello from HTML"\]/);
+      assert.match(requests[0].messages[1].content, /\["HTML body","Hello from HTML"\]/);
       assert.match(requests[0].messages[2].content, /Translate this email into English/);
-      await React.act(async () => resolveTranslation(JSON.stringify([translation])));
+      await React.act(async () => resolveTranslation(JSON.stringify(['Translated HTML subject', translation])));
 
       const translated = parseFrame(frame).querySelector('p#hello');
       assert.equal(translated?.textContent, translation);
+      assert.equal(subjectText(), 'Translated HTML subject');
       assert.equal(translated.children.length, 0);
       assert.equal(button().textContent, 'message.showOriginalBody');
       assert.equal(document.querySelector('iframe'), frame);
       assert.equal(document.querySelector('.material-ai-result'), null);
       await React.act(async () => button().click());
       assert.equal(parseFrame(frame).querySelector('p#hello').textContent, 'Hello from HTML');
+      assert.equal(subjectText(), 'HTML body');
       await React.act(async () => button().click());
+      assert.equal(subjectText(), 'Translated HTML subject');
       assert.equal(requests.length, 1);
+    } finally {
+      await React.act(async () => root.render(null));
+      Object.assign(api.ai, { status, chat });
+    }
+  });
+
+  test('preserves a saved body-only translation and adds the subject only on retranslation', async () => {
+    const { status, chat } = api.ai;
+    const legacyHash = createHash('sha256').update(JSON.stringify([1, true, ['Hello from HTML']])).digest('hex');
+    const legacyKey = JSON.stringify(['h1', 'en', legacyHash]);
+    translationRows.set(legacyKey, { segments: ['Old body translation'], translated: true });
+    api.ai.status = async () => ({ enabled: true, features: { summarize: true } });
+    let calls = 0;
+    api.ai.chat = async () => {
+      calls++;
+      return JSON.stringify(['New subject translation', 'New body translation']);
+    };
+    const button = label => [...document.querySelectorAll('.material-body-translation-controls button')]
+      .find(el => el.textContent === label);
+    const htmlText = () => parseFrame(document.querySelector('iframe')).querySelector('#hello').textContent;
+    try {
+      await React.act(async () => root.render(null));
+      await open('h1');
+      assert.equal(subjectText(), 'HTML body');
+      assert.equal(htmlText(), 'Old body translation');
+      await React.act(async () => button('message.showOriginalBody').click());
+      assert.equal(htmlText(), 'Hello from HTML');
+      assert.equal(translationRows.get(legacyKey).translated, false);
+      assert.equal(calls, 0);
+      await React.act(async () => button('message.retranslateBody').click());
+      assert.equal(subjectText(), 'New subject translation');
+      assert.equal(htmlText(), 'New body translation');
+      assert.deepEqual(translationRows.get(legacyKey), { segments: ['Old body translation'], translated: false });
+      assert.equal(translationRows.size, 2);
+      await React.act(async () => {
+        root.render(null);
+        useStore.setState({ bodyTranslations: new Map() });
+      });
+      await open('h1');
+      assert.equal(subjectText(), 'New subject translation');
+      assert.equal(htmlText(), 'New body translation');
+      assert.equal(calls, 1);
     } finally {
       await React.act(async () => root.render(null));
       Object.assign(api.ai, { status, chat });
@@ -827,6 +874,7 @@ describe('message body rendering', () => {
     api.ai.chat = async messages => {
       request = messages[1].content;
       return JSON.stringify([
+        'Mixed-language subject',
         'ご予約ありがとうございます！ → Thank you for booking!',
         '受付 → 確認 → Reception → Confirmation',
         '予約内容を確認する → Check booking details',
@@ -892,10 +940,11 @@ describe('message body rendering', () => {
       const src = image.getAttribute('src');
       const href = link.getAttribute('href');
       await React.act(async () => controls.querySelector('button').click());
-      await React.act(async () => { onDelta('```json\n["First \\"quoted\\"'); await settle(); });
+      await React.act(async () => { onDelta('```json\n["Translated subject","First \\"quoted\\"'); await settle(); });
+      assert.equal(subjectText(), 'Translated subject');
       assert.match(table.textContent, /ご予約ありがとうございます/);
       assert.equal(saved, undefined);
-      await React.act(async () => { onDelta('```json\n["First \\"quoted\\" text",'); await settle(); });
+      await React.act(async () => { onDelta('```json\n["Translated subject","First \\"quoted\\" text",'); await settle(); });
       assert.equal(frame.getAttribute('srcdoc'), html);
       assert.equal(frame.contentDocument, doc);
       assert.equal(table.querySelector('strong').textContent, 'First "quoted" text');
@@ -903,7 +952,7 @@ describe('message body rendering', () => {
       assert.equal(controls.querySelector('[role=status]').textContent, 'message.translatingBody');
       assert.equal(saved, undefined);
 
-      const complete = ['First "quoted" text', 'Reception', 'Check booking', 'Already in English → keep unchanged.'];
+      const complete = ['Translated subject', 'First "quoted" text', 'Reception', 'Check booking', 'Already in English → keep unchanged.'];
       await React.act(async () => resolveStream(JSON.stringify(complete)));
       assert.equal(link.textContent, 'Check booking');
       assert.equal(controls.querySelector('[role=status]').textContent, 'common.saving');
@@ -939,12 +988,14 @@ describe('message body rendering', () => {
       await open('t1');
       const bodyText = () => document.querySelector('.material-message-body .msg-card').textContent;
       await React.act(async () => document.querySelector('.material-body-translation-controls button').click());
-      const reply = '["First part", "https://invalid.example"]';
+      const reply = '["Translated text subject", "First part", "https://invalid.example"]';
       await React.act(async () => { onDelta(reply); await new Promise(resolve => setTimeout(resolve, 24)); });
       assert.match(bodyText(), /First part/);
+      assert.equal(subjectText(), 'Translated text subject');
       assert.match(bodyText(), /in it/);
       assert.doesNotMatch(bodyText(), /invalid.example/);
       await React.act(async () => resolveStream(reply));
+      assert.equal(subjectText(), 'Text body');
       assert.match(bodyText(), /Plain text with/);
       assert.equal(document.querySelector('.material-body-translation-controls [role=alert]').textContent, 'message.translationFailed');
       assert.equal(translationRows.size, 0);
@@ -961,7 +1012,7 @@ describe('message body rendering', () => {
     api.ai.chat = async messages => {
       calls++;
       return messages[1].content.includes('Hello from HTML')
-        ? '["Saved first translation"]' : '["Saved second", "translation"]';
+        ? '["Saved first subject", "Saved first translation"]' : '["Saved second subject", "Saved second", "translation"]';
     };
     const button = () => document.querySelector('.material-body-translation-controls button');
     const htmlText = () => parseFrame(document.querySelector('iframe')).querySelector('#hello').textContent;
@@ -970,6 +1021,7 @@ describe('message body rendering', () => {
       await open('h1');
       await React.act(async () => button().click());
       assert.equal(htmlText(), 'Saved first translation');
+      assert.equal(subjectText(), 'Saved first subject');
 
       await open('t1');
       await React.act(async () => button().click());
@@ -989,10 +1041,12 @@ describe('message body rendering', () => {
       api.ai.status = async () => ({ enabled: false, features: { summarize: false } });
       await open('h1');
       assert.equal(htmlText(), 'Hello from HTML');
+      assert.equal(subjectText(), 'HTML body');
       assert.match(document.querySelector('.material-body-translation-controls').textContent, /message.translationUnavailable/);
       assert.equal(button().textContent, 'message.showTranslatedBody');
       await React.act(async () => button().click());
       assert.equal(htmlText(), 'Saved first translation');
+      assert.equal(subjectText(), 'Saved first subject');
       assert.equal(calls, 2);
     } finally {
       await React.act(async () => root.render(null));
@@ -1005,7 +1059,7 @@ describe('message body rendering', () => {
     const { save } = api.bodyTranslations;
     let calls = 0;
     api.ai.status = async () => ({ enabled: true, features: { summarize: true } });
-    api.ai.chat = async () => JSON.stringify([`Translation ${++calls}`]);
+    api.ai.chat = async () => JSON.stringify(['Translated subject', `Translation ${++calls}`]);
     api.bodyTranslations.save = async () => { throw new Error('temporary storage error'); };
     const controls = () => document.querySelector('.material-body-translation-controls');
     const button = label => [...controls().querySelectorAll('button')].find(el => el.textContent === label);
@@ -1025,7 +1079,7 @@ describe('message body rendering', () => {
       await React.act(async () => button('message.retranslateBody').click());
       assert.equal(htmlText(), 'Translation 2');
       assert.equal(calls, 2);
-      assert.equal([...translationRows.values()][0].segments[0], 'Translation 2');
+      assert.deepEqual([...translationRows.values()][0].segments, ['Translated subject', 'Translation 2']);
     } finally {
       await React.act(async () => root.render(null));
       Object.assign(api.ai, { status, chat });
@@ -1077,7 +1131,7 @@ describe('message body rendering', () => {
       assert.equal(document.querySelector('.material-body-translation-controls [role="alert"]')?.textContent,
         'message.translationFailed');
       assert.match(document.querySelector('.material-message-body .msg-card')?.textContent, /Plain text with/);
-      api.ai.chat = async () => JSON.stringify(['Text before', 'and after the link']);
+      api.ai.chat = async () => JSON.stringify(['Translated text subject', 'Text before', 'and after the link']);
       await React.act(async () => button().click());
       const displayed = document.querySelector('.material-message-body .msg-card');
       assert.equal(displayed.textContent, 'Text before https://example.com and after the link');

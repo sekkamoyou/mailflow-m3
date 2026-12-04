@@ -492,7 +492,7 @@ describe('conversation actions', () => {
       if (String(url).includes('/ai/status')) return { ok: true, status: 200, json: async () => ({ enabled: true, features: { summarize: true, compose: true } }) };
       if (String(url).includes('/ai/chat')) {
         if (JSON.parse(opts.body).messages.at(-1).content.startsWith('Translate this email')) {
-          const data = JSON.stringify({ choices: [{ delta: { content: '["Translated sample."]' } }] });
+          const data = JSON.stringify({ choices: [{ delta: { content: '["Translated conversation subject","Translated sample."]' } }] });
           const sse = `data: ${data}\n\ndata: [DONE]\n\n`;
           return new Response(sse, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
         }
@@ -538,7 +538,7 @@ describe('conversation actions', () => {
     for (const b of toolbar.querySelectorAll('button')) assert.equal(b.textContent.trim(), '', `${b.getAttribute('aria-label')} is an icon`);
   });
 
-  test('a conversation card translates its own body in place and restores the same frame', async t => {
+  test('a conversation card translates its subject and body in place and restores the same frame', async t => {
     const { user, bodyTranslations } = useStore.getState();
     const originalTranslationsApi = api.bodyTranslations;
     let translation = null;
@@ -576,10 +576,13 @@ describe('conversation actions', () => {
     const request = requests.findLast(entry => entry.url.endsWith('/ai/chat'));
     assert.match(JSON.parse(request.body).messages.at(-1).content, /Translate this email into English/);
     const bodyText = () => frame.contentDocument.querySelector('p').textContent;
+    const subjectText = () => message.querySelector('.material-conversation-message-subject').textContent;
     assert.equal(bodyText(), 'Translated sample.');
+    assert.equal(subjectText(), 'Translated conversation subject');
     assert.equal(control()?.textContent, 'message.showOriginalBody');
     await click(control());
     assert.equal(bodyText(), 'body of m1');
+    assert.equal(subjectText(), 'Welcome');
     assert.equal(message.querySelector('iframe'), frame);
   });
 

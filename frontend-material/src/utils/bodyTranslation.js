@@ -51,6 +51,12 @@ function streamTranslations(sources, show) {
   };
 }
 
+async function fingerprint(parts) {
+  const source = new TextEncoder().encode(JSON.stringify(parts));
+  const digest = await crypto.subtle.digest('SHA-256', source);
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 export function prepareBodyTranslation({ html, text, root }) {
   const segments = [];
   const separateText = value => value.split(TEXT_BREAKS).flatMap((part, index) => {
@@ -100,16 +106,25 @@ export function prepareBodyTranslation({ html, text, root }) {
       if (view.segments.length !== segments.length || !segments.every((text, i) => view.segments[i] === text)) return null;
       return view.apply;
     },
-    async fingerprint() {
-      const source = new TextEncoder().encode(JSON.stringify([1, Boolean(html), segments]));
-      const digest = await crypto.subtle.digest('SHA-256', source);
-      return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
-    },
+    fingerprint: () => fingerprint([1, Boolean(html), segments]),
     render(translated) {
       if (!template) return renderParts(plainParts, translated);
       apply(translated);
       return template.innerHTML;
     },
+  };
+}
+
+export function prepareMessageTranslation({ subject, html, text }) {
+  const title = prepareBodyTranslation({ text: subject === '(no subject)' ? '' : subject });
+  const body = prepareBodyTranslation({ html, text });
+  return {
+    body, title,
+    segments: [...title.segments, ...body.segments],
+    // Keep the old body-only key available so an upgrade never invalidates saved translations.
+    fingerprint: () => title.segments.length
+      ? fingerprint([2, Boolean(html), subject, body.segments])
+      : body.fingerprint(),
   };
 }
 
