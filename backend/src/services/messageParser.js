@@ -749,10 +749,23 @@ export async function parseMessage(msg) {
     || (fromAddr.mailbox && fromAddr.host ? `${fromAddr.mailbox}@${fromAddr.host}` : '');
   const parsedHeaders = parseHeadersInput(msg.headers);
   let fromName = fromAddr.name || fromAddr.mailbox || fromEmail.split('@')[0] || '';
-  if (fromName.includes(REPLACEMENT_CHAR) && parsedHeaders.from) {
-    const mailbox = parseMailboxList(parsedHeaders.from.split('\n')[0])
-      .find(entry => entry.email === fromEmail.toLowerCase());
-    if (mailbox?.name && !mailbox.name.includes(REPLACEMENT_CHAR)) fromName = mailbox.name;
+  if ((!fromAddr.name || fromName.includes(REPLACEMENT_CHAR)) && fromEmail && parsedHeaders.from) {
+    const header = parsedHeaders.from.split('\n')[0];
+    const address = fromEmail.toLowerCase();
+    const mailbox = parseMailboxList(header).find(entry => entry.email === address);
+    let recovered = mailbox?.name;
+    if (!recovered) {
+      // Some senders leave the final > but omit the opening <.
+      const ending = header.match(/[ \t]([^<>"\s]+)[ \t]*>$/);
+      if (ending?.[1].toLowerCase() === address) {
+        const display = header.slice(0, ending.index).trim();
+        const quoted = display.match(/^"((?:\\.|[^"\\])*)"$/);
+        if (quoted || !/["<>,;:@()]/.test(display)) {
+          recovered = decodeMimeWords(quoted ? quoted[1].replace(/\\(.)/g, '$1') : display).trim();
+        }
+      }
+    }
+    if (recovered && !recovered.includes(REPLACEMENT_CHAR)) fromName = recovered;
   }
 
   // RFC 5322 Sender / IMAP ENVELOPE sender (entry[3]): the mailbox that actually submitted the

@@ -310,6 +310,36 @@ describe('raw 8-bit header bytes (#454)', () => {
 });
 
 describe('Korean sender names', () => {
+  it.each([true, false])('recovers a CP949 From name with no opening angle bracket (quoted: %s)', async (quoted) => {
+    const address = 'news_ko[notice]@example.test';
+    const name = Buffer.from('c7d1b1db20b9dfbdc5c0da', 'hex');
+    const quote = quoted ? '"' : '';
+    const headers = Buffer.concat([
+      Buffer.from('From: ' + quote),
+      name,
+      Buffer.from(quote + ' ' + address + '>\r\n'),
+    ]);
+    const parse = (name, address) => parseMessage({ headers, envelope: { from: [{ name, address }] } });
+    const damaged = name.toString('utf8');
+    expect(damaged).toContain('\uFFFD');
+    expect(await parse(damaged, address.toUpperCase())).toMatchObject({
+      fromName: '한글 발신자',
+      fromEmail: address.toUpperCase(),
+    });
+    expect((await parse(undefined, address)).fromName).toBe('한글 발신자');
+    expect((await parse('Original', address)).fromName).toBe('Original');
+    expect((await parse(damaged, 'other@example.test')).fromName).toBe(damaged);
+    expect((await parse(damaged, undefined)).fromName).toBe(damaged);
+  });
+
+  it('does not use a broken From that contains more than one address', async () => {
+    const parsed = await parseMessage({
+      headers: 'From: "First" first@example.test>, Second news@example.test>\r\n',
+      envelope: { from: [{ name: '\uFFFD', address: 'news@example.test' }] },
+    });
+    expect(parsed.fromName).toBe('\uFFFD');
+  });
+
   it('decodes a CP949 encoded-word with a wrong UTF-8 label', () => {
     expect(decodeMimeWords('=?utf-8?Q?=C7=D1=B1=DB?=')).toBe('한글');
   });
