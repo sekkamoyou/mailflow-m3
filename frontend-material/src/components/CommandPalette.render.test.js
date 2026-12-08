@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
@@ -8,7 +8,7 @@ import { transform } from 'sucrase';
 registerHooks({ load(url, context, nextLoad) {
   if (url.endsWith('react-i18next/dist/es/index.js') || url.endsWith('/react-i18next')) {
     return { format: 'module', shortCircuit: true, source: [
-      'export const useTranslation = () => ({ t: (k, o) => k === "commandPalette.labelPicker.copyTo" ? `Translated to ${o.folder}` : k === "commandPalette.labelPicker.placeholder" ? "Translated picker" : k === "commandPalette.labelPicker.error" ? "Translated error" : o?.defaultValue ?? k, i18n: { language: "en", changeLanguage() {} } });',
+      'export const useTranslation = () => ({ t: (k, o) => k === "commandPalette.actions.goToFolder" ? `Go to ${o.folder}` : k === "commandPalette.labelPicker.copyTo" ? `Translated to ${o.folder}` : k === "commandPalette.labelPicker.placeholder" ? "Translated picker" : k === "commandPalette.labelPicker.error" ? "Translated error" : o?.defaultValue ?? k, i18n: { language: "en", changeLanguage() {} } });',
       'export const initReactI18next = { type: "3rdParty", init() {} };',
       'export const Trans = ({ children }) => children ?? null;',
       'export const I18nextProvider = ({ children }) => children ?? null;',
@@ -38,6 +38,54 @@ const { createRoot } = await import('react-dom/client');
 const { useStore } = await import('../store/index.js');
 const { api } = await import('../utils/api.js');
 const CommandPalette = (await import('./CommandPalette.jsx')).default;
+
+after(() => dom.window.close());
+
+test('searches and opens a nested folder in an account whose folders were not loaded', async () => {
+  const root = createRoot(document.getElementById('root'));
+  const originalGetFolders = api.getFolders;
+  const { accounts, folders, setSelectedAccount } = useStore.getState();
+  const loaded = [];
+  const opened = [];
+  api.getFolders = async accountId => {
+    loaded.push(accountId);
+    return [
+      { path: 'Projects', name: 'Projects', no_select: true, delimiter: '.' },
+      { path: 'Projects.Client', name: 'Projects.Client', delimiter: '.' },
+    ];
+  };
+  useStore.setState({
+    accounts: [{ id: 'home', name: 'Home' }, { id: 'work', name: 'Work' }],
+    folders: { home: [{ path: 'INBOX', name: 'INBOX' }] },
+    setSelectedAccount: (...args) => opened.push(args),
+  });
+  let closes = 0;
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(CommandPalette, { open: true, onClose: () => { closes++; } }));
+    });
+    assert.deepEqual(loaded, ['work']);
+    assert.doesNotMatch(document.body.textContent, /Go to Client/);
+
+    const input = document.querySelector('[role="combobox"]');
+    await React.act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, 'proj/cli work');
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    });
+    const results = document.querySelectorAll('[role="option"]');
+    assert.equal(results.length, 1);
+    assert.match(results[0].textContent, /Go to ClientProjects · Work/);
+    await React.act(async () => {
+      input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    assert.deepEqual(opened, [['work', 'Projects.Client']]);
+    assert.equal(closes, 1);
+  } finally {
+    await React.act(async () => root.unmount());
+    api.getFolders = originalGetFolders;
+    useStore.setState({ accounts, folders, setSelectedAccount });
+  }
+});
 
 test('repeated label choice activation copies only once while the request is pending', async () => {
   const originalCopy = api.copyMessage;
@@ -79,6 +127,5 @@ test('repeated label choice activation copies only once while the request is pen
     await React.act(async () => root.unmount());
     api.copyMessage = originalCopy;
     useStore.setState({ addNotification: originalAddNotification });
-    dom.window.close();
   }
 });

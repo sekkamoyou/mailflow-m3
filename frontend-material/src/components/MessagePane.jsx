@@ -18,7 +18,8 @@ import { useListFirst } from '../hooks/useListFirst.js';
 import { closeOpenMessage } from '../utils/closeMessage.js';
 import { useSwipeBack } from '../hooks/useSwipeBack.js';
 import SwipePager from './SwipePager.jsx';
-import { clearDeleteGuard, clearPendingDelete, setCompletedDelete, setPendingDelete } from '../utils/pendingDeletes.js';
+import { clearDeleteGuard, clearPendingDelete, holdRemoval, setCompletedDelete, setPendingDelete } from '../utils/pendingDeletes.js';
+import { openUnsubscribeTarget, unsubscribeOutcome } from '../utils/unsubscribeOutcome.js';
 import { clearReadGuard } from '../utils/pendingReads.js';
 import { applyMarkRead, scheduleMarkRead, cancelScheduledMarkRead, cancelScheduledMarkReadFor } from '../utils/markRead.js';
 import { advanceSelectionAfterRemoval, adjacentRow, openAdjacentRow } from '../utils/listSelection.js';
@@ -177,6 +178,7 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
   const performSingleSpamLabel = useCallback(async (label) => {
     if (!message) return;
     const wasUnread = !message.is_read;
+    const hold = holdRemoval([message]);
     advanceSelectionAfterRemoval(message.id);
     removeMessage(message.id);
     closeWindowIfWindowed();
@@ -187,6 +189,7 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
       // Already sent (a flush, as the page went into the back-forward cache): nothing to undo.
       if (!releaseUndoable(timer)) return;
       settled = true;
+      hold.release();
       useStore.getState().restoreMessages([message]);
       if (wasUnread) incrementUnread(message.account_id);
     };
@@ -195,7 +198,9 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
       try {
         const fn = label === 'spam' ? api.markSpam : api.markHam;
         await fn(message.id);
+        hold.settle();
       } catch (err) {
+        hold.release();
         useStore.getState().restoreMessages([message]);
         if (wasUnread) incrementUnread(message.account_id);
         addNotification({
@@ -854,6 +859,7 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
     if (!message) return;
     setShowMovePicker(false);
     const moved = message;
+    const hold = holdRemoval([moved]);
     advanceSelectionAfterRemoval(moved.id);
     removeMessage(moved.id);
     closeWindowIfWindowed();
@@ -862,10 +868,12 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
     const timer = holdUndoable(async () => {
       if (undone) return;
       try {
-        await api.bulkMove([moved.id], folder);
+        const result = await api.bulkMove([moved.id], folder);
+        hold.settle(result?.moved ?? [moved.id]);
         useStore.getState().recordRecentFolder({ accountId: moved.account_id, path: folder });
       } catch (err) {
         console.error('Move failed:', err);
+        hold.release();
         useStore.getState().restoreMessages([moved]);
         if (!moved.is_read) incrementUnread(moved.account_id);
         addNotification({ title: t('message.moved.failTitle'), body: t('message.moved.failBody') });
@@ -878,6 +886,7 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
         // Already sent (a flush, as the page went into the back-forward cache): nothing to undo.
         if (!releaseUndoable(timer)) return;
         undone = true;
+        hold.release();
         useStore.getState().restoreMessages([moved]);
         if (!moved.is_read) incrementUnread(moved.account_id);
       },
@@ -1001,6 +1010,7 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
 
   const handleArchive = () => {
     const archived = message;
+    const hold = holdRemoval([archived]);
     advanceSelectionAfterRemoval(archived.id);
     removeMessage(archived.id);
     closeWindowIfWindowed();
@@ -1010,11 +1020,13 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
       if (undone) return;
       try {
         const result = await api.bulkArchive([archived.id]);
+        hold.settle(result.archived ?? [archived.id]);
         if (result.noArchiveFolder?.length) {
           addNotification({ title: t('message.archived.noFolderTitle'), body: t('message.archived.noFolderBody') });
         }
       } catch (err) {
         console.error('Archive failed:', err);
+        hold.release();
         addNotification({ title: t('message.archived.failTitle'), body: t('message.archived.failBody') });
       }
     }, UNDO_COMMIT_DELAY_MS);
@@ -1025,6 +1037,7 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
         // Already sent (a flush, as the page went into the back-forward cache): nothing to undo.
         if (!releaseUndoable(timer)) return;
         undone = true;
+        hold.release();
         // Back into the list it left, not into one opened since (#630).
         useStore.getState().restoreMessages([archived]);
         if (!archived.is_read) incrementUnread(archived.account_id);
@@ -1204,11 +1217,15 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
     setUnsubscribeStatus('loading');
     const msg = message;
     try {
-      const result = await api.unsubscribeMessage(msg.id);
-      const succeeded = result.type === 'one-click' || result.type === 'url' || result.type === 'mailto';
-      if (!succeeded) { setUnsubscribeStatus('error'); return; }
-      if (result.type === 'url' && result.url) window.open(result.url, '_blank', 'noopener,noreferrer');
-      else if (result.type === 'mailto' && result.mailto) window.open(result.mailto, '_blank', 'noopener,noreferrer');
+      const outcome = unsubscribeOutcome(await api.unsubscribeMessage(msg.id));
+      if (outcome.kind === 'error') { setUnsubscribeStatus('error'); return; }
+      // A URL or mailto is finished by the user, in the page or mail app that opens (#841).
+      if (outcome.kind === 'open') {
+        openUnsubscribeTarget(outcome.target);
+        setUnsubscribeStatus(null);
+        addNotification({ title: t(outcome.noticeKey) });
+        return;
+      }
       setUnsubscribeStatus('done');
       addNotification({
         title: t('message.unsubscribe.done'),

@@ -2057,7 +2057,7 @@ function LayoutsTab() {
 function BehaviorTab() {
   const { t } = useTranslation();
   const isMobile = useMobile();
-  const { swipeActions, setSwipeAction, syncInterval, setSyncInterval, folderSyncInterval, setFolderSyncInterval, autoOpenReplyDrafts, setAutoOpenReplyDrafts, autosaveDrafts, setAutosaveDrafts, plaintextEmail, setPlaintextEmail, replyDefault, setReplyDefault, afterRemove, setAfterRemove, markReadBehavior, setMarkReadBehavior, markReadDelay, setMarkReadDelay, accounts, defaultSender, setDefaultSender } = useStore();
+  const { swipeActions, setSwipeAction, syncInterval, setSyncInterval, folderSyncInterval, setFolderSyncInterval, autoOpenReplyDrafts, setAutoOpenReplyDrafts, autosaveDrafts, setAutosaveDrafts, plaintextEmail, setPlaintextEmail, replyDefault, setReplyDefault, afterRemove, setAfterRemove, markReadBehavior, setMarkReadBehavior, markReadDelay, setMarkReadDelay, undoSendSeconds, setUndoSendSeconds, accounts, defaultSender, setDefaultSender } = useStore();
 
   // "Set MailFlow as your default email app": registerProtocolHandler is the
   // cross-browser path (works in Firefox and non-installed Chromium) and must be
@@ -2179,6 +2179,22 @@ function BehaviorTab() {
             { id: false, label: t('admin.messageList.composeRichText'),  desc: t('admin.messageList.composeRichTextDesc') },
             { id: true,  label: t('admin.messageList.composePlainText'), desc: t('admin.messageList.composePlainTextDesc') },
           ]} />
+        </SettingRow>
+
+        <SettingRow label={t('admin.messageList.undoSend')} desc={t('admin.messageList.undoSendDesc')}>
+          <ChoiceChips
+            label={t('admin.messageList.undoSend')}
+            isActive={v => undoSendSeconds === v}
+            onSelect={setUndoSendSeconds}
+            wrap
+            options={[
+              { value: 0, label: t('admin.messageList.undoSendOff') },
+              ...[5, 10, 20, 30].map(seconds => ({
+                value: seconds,
+                label: t('admin.messageList.markReadDelaySeconds', { count: seconds }),
+              })),
+            ]}
+          />
         </SettingRow>
 
         {/* Default sender (#417) */}
@@ -4552,6 +4568,71 @@ function UsersTab() {
   );
 }
 
+// An admin adds a user with a username and password, for someone they set up themselves rather than
+// invite (#816). The new user is not an admin and can change the password in Settings > Security.
+function AddUserSection({ onAdded }) {
+  const { t } = useTranslation();
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState(null); // { type: 'ok'|'error', text }
+  const ready = username.trim() && password.length >= 8;
+
+  const add = async (e) => {
+    e.preventDefault();
+    if (!ready || saving) return;
+    setSaving(true);
+    setMsg(null);
+    try {
+      const { user } = await api.admin.createUser(username, password);
+      setUsername('');
+      setPassword('');
+      setMsg({ type: 'ok', text: t('admin.users.addUserDone', { username: user.username }) });
+      onAdded?.();
+    } catch (err) {
+      setMsg({ type: 'error', text: err.status === 409 && err.code !== 'password_sign_in_off'
+        ? t('admin.users.usernameTaken') : err.message });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form onSubmit={add} data-testid="add-user" style={{ marginBottom: 20 }}>
+      <div style={{ fontSize: 'var(--md-sys-typescale-body-medium-size)', fontWeight: 600, color: 'var(--text-primary)', marginBottom: 4 }}>
+        {t('admin.users.addUserTitle')}
+      </div>
+      <div style={{ fontSize: 'var(--md-sys-typescale-body-medium-size)', color: 'var(--text-tertiary)', marginBottom: 12 }}>
+        {t('admin.users.addUserDescription')}
+      </div>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+        <MaterialInput
+          id="add-user-username" aria-label={t('admin.users.addUserUsername')} autoComplete="off"
+          value={username} onChange={e => setUsername(e.target.value)}
+          placeholder={t('admin.users.addUserUsername')}
+          style={{ flex: '1 1 160px', minWidth: 0 }}
+        />
+        <MaterialInput
+          id="add-user-password" type="password" aria-label={t('admin.users.addUserPassword')} autoComplete="new-password"
+          value={password} onChange={e => setPassword(e.target.value)}
+          placeholder={t('admin.users.addUserPassword')}
+          style={{ flex: '1 1 160px', minWidth: 0 }}
+        />
+        <MaterialButton variant="filled"
+          type="submit" disabled={!ready || saving} style={{ flexShrink: 0 }}
+        >
+          {saving ? t('admin.users.addUserSaving') : t('admin.users.addUserButton')}
+        </MaterialButton>
+      </div>
+      {msg && (
+        <div role={msg.type === 'error' ? 'alert' : 'status'} style={{ fontSize: 'var(--md-sys-typescale-body-small-size)', color: msg.type === 'error' ? 'var(--red)' : '#22c55e' }}>
+          {msg.text}
+        </div>
+      )}
+    </form>
+  );
+}
+
 function UsersAndInvitesPanel() {
   const { t, i18n } = useTranslation();
   const { user: currentUser, addNotification } = useStore();
@@ -4891,6 +4972,14 @@ function UsersAndInvitesPanel() {
         </MaterialButton>
       </div>
 
+      <div style={{ height: 1, background: 'var(--border-subtle)', marginBottom: 20 }} />
+      <AddUserSection onAdded={() => {
+        api.admin.getUsers({ limit: 100, offset: 0 }).then(data => {
+          setUsers(data.users);
+          setUserTotal(data.total);
+        }).catch(console.error);
+      }} />
+
       {/* ── Invite ── */}
       <div style={{ height: 1, background: 'var(--border-subtle)', marginBottom: 20 }} />
       <div style={{ fontSize: 'var(--md-sys-typescale-body-medium-size)', fontWeight: 600, color: 'var(--text-primary)', marginBottom: 4 }}>
@@ -5078,10 +5167,20 @@ function UsersAndInvitesPanel() {
 }
 
 // ─── Push Notifications Section (inside NotificationsTab) ─────────────────────
+// Why Enable failed (utils/pushFailure.js kinds), each with what to do about it.
+const PUSH_FAILURE_KEYS = {
+  permission: 'admin.push.failed.permission',
+  brave:      'admin.push.failed.brave',
+  timeout:    'admin.push.failed.timeout',
+  service:    'admin.push.failed.service',
+  server:     'admin.push.failed.server',
+  other:      'admin.push.failed.other',
+};
+
 function PushNotificationsSection() {
   const { t } = useTranslation();
   const {
-    supported, permission, subscribed, serverConfigured, loading,
+    supported, permission, subscribed, serverConfigured, loading, error,
     subscribe, unsubscribe,
   } = usePushNotifications();
 
@@ -5199,6 +5298,18 @@ function PushNotificationsSection() {
                   : t('admin.push.enable')}
             </MaterialButton>
           )}
+        </div>
+      )}
+
+      {/* Why the last Enable failed */}
+      {error && !subscribed && !loading && (
+        <div role="alert" data-testid="push-error" style={{
+          marginTop: 12, padding: '12px 16px', borderRadius: 'var(--md-sys-shape-corner-small)',
+          background: 'var(--bg-secondary)', border: '1px solid var(--border)',
+          borderLeft: '3px solid var(--red)',
+          fontSize: 'var(--md-sys-typescale-body-medium-size)', color: 'var(--text-secondary)', lineHeight: 1.5,
+        }}>
+          {t(PUSH_FAILURE_KEYS[error.kind] || PUSH_FAILURE_KEYS.other, { detail: error.detail })}
         </div>
       )}
     </div>
@@ -6748,6 +6859,11 @@ const TAB_GROUPS = [
   { id: 'admin', labelKey: 'admin.tabs.groupAdmin', tabIds: ['users', 'sso', 'mail-signin', 'webhooks', 'backup'] },
 ];
 
+// An admin-only tab outside the Administration group gets the Admin badge, so it is not taken for
+// one of the user's own settings (#816).
+const ADMIN_GROUP_TAB_IDS = new Set(TAB_GROUPS.find(group => group.id === 'admin').tabIds);
+const showsAdminBadge = tab => Boolean(tab.adminOnly) && !ADMIN_GROUP_TAB_IDS.has(tab.id);
+
 const TABS = [
   // Mail
   {
@@ -7263,8 +7379,103 @@ function PrivacyTab() {
 }
 
 // ─── Security Tab (TOTP 2FA) ──────────────────────────────────────────────────
-// Screen lock — personal PIN + auto-lock (#235). Self-contained so it doesn't touch
-// SecurityTab's existing state/logic.
+// Marks a setting only admins see, which applies to everyone on the server, not just to the admin
+// (#816): the AI provider tab sat among each user's own tabs with nothing to say so.
+function AdminOnlyBadge({ inverted = false }) {
+  const { t } = useTranslation();
+  return (
+    <span title={t('admin.adminOnly.hint')} style={{
+      fontSize: 'var(--md-sys-typescale-label-small-size)', fontWeight: 700, letterSpacing: '0.06em', padding: '1px 4px', borderRadius: 'var(--md-sys-shape-corner-extra-small)', flexShrink: 0,
+      textTransform: 'uppercase',
+      background: inverted ? 'rgba(255,255,255,0.25)' : 'var(--bg-tertiary)',
+      color: inverted ? '#fff' : 'var(--text-tertiary)',
+      border: inverted ? 'none' : '1px solid var(--border)',
+    }}>{t('admin.adminOnly.badge')}</span>
+  );
+}
+
+// The signed-in user's own password (#816). Until now only an admin, or a reset link sent by system
+// email, could change it. An account that signs in only with single sign-on has none.
+function PasswordSection() {
+  const { t } = useTranslation();
+  const { user } = useStore();
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [done, setDone] = useState(false);
+  if (!user) return null;
+  const hasPassword = user.hasPassword !== false;
+
+  const save = async (e) => {
+    e.preventDefault();
+    if (saving || !current || !next || !confirm) return;
+    setError('');
+    setDone(false);
+    if (next.length < 8) return setError(t('admin.security.password.tooShort'));
+    if (new TextEncoder().encode(next).length > 72) return setError(t('admin.security.password.tooLong'));
+    if (next !== confirm) return setError(t('admin.security.password.mismatch'));
+    setSaving(true);
+    try {
+      await api.changePassword(current, next);
+      setCurrent('');
+      setNext('');
+      setConfirm('');
+      setDone(true);
+    } catch (err) {
+      setError(err.code === 'wrong_password' ? t('admin.security.password.wrongCurrent')
+        : err.status === 429 ? t('admin.security.password.tooMany')
+          : err.message || t('admin.security.password.failed'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const field = (id, label, value, set, autoComplete) => (
+    <div style={{ marginBottom: 10 }}>
+      <label htmlFor={id} style={{ display: 'block', fontSize: 'var(--md-sys-typescale-body-small-size)', color: 'var(--text-secondary)', marginBottom: 5 }}>{label}</label>
+      <MaterialInput
+        id={id} type="password" value={value} autoComplete={autoComplete}
+        onChange={e => { set(e.target.value); setDone(false); }}
+        style={{ width: '100%' }}
+      />
+    </div>
+  );
+
+  return (
+    <div data-testid="password-section" style={{
+      background: 'var(--bg-secondary)', border: '1px solid var(--border)',
+      borderRadius: 'var(--md-sys-shape-corner-medium)', padding: '20px 24px', marginBottom: 20,
+    }}>
+      <div style={{ fontSize: 'var(--md-sys-typescale-body-medium-size)', fontWeight: 600, color: 'var(--text-primary)', marginBottom: 4 }}>
+        {t('admin.security.password.title')}
+      </div>
+      {!hasPassword ? (
+        <div style={{ fontSize: 'var(--md-sys-typescale-body-small-size)', color: 'var(--text-tertiary)' }}>{t('admin.security.password.ssoOnly')}</div>
+      ) : (
+        <form onSubmit={save}>
+          <div style={{ fontSize: 'var(--md-sys-typescale-body-small-size)', color: 'var(--text-tertiary)', marginBottom: 16 }}>
+            {t('admin.security.password.description')}
+          </div>
+          {field('password-current', t('admin.security.password.current'), current, setCurrent, 'current-password')}
+          {field('password-new', t('admin.security.password.new'), next, setNext, 'new-password')}
+          {field('password-confirm', t('admin.security.password.confirm'), confirm, setConfirm, 'new-password')}
+          {error && <div role="alert" style={{ fontSize: 'var(--md-sys-typescale-body-small-size)', color: 'var(--red)', marginBottom: 8 }}>{error}</div>}
+          {done && <div role="status" style={{ fontSize: 'var(--md-sys-typescale-body-small-size)', color: '#22c55e', marginBottom: 8 }}>{t('admin.security.password.changed')}</div>}
+          <MaterialButton variant="filled"
+            type="submit"
+            disabled={saving || !current || !next || !confirm}
+          >
+            {saving ? t('admin.security.password.saving') : t('admin.security.password.save')}
+          </MaterialButton>
+        </form>
+      )}
+    </div>
+  );
+}
+
+// Screen lock — personal PIN + auto-lock (#235).
 function ScreenLockSection() {
   const { t } = useTranslation();
   const { user, setUser, autoLockMinutes, setAutoLockMinutes } = useStore();
@@ -7591,6 +7802,9 @@ function SecurityTab() {
       totp_fail:     t('admin.security.eventTotpFail'),
       sso_login:     t('admin.security.eventSsoLogin'),
       admin_password_set: t('admin.security.eventAdminPasswordSet'),
+      admin_user_create:  t('admin.security.eventAdminUserCreate'),
+      password_changed:     t('admin.security.eventPasswordChanged'),
+      password_change_fail: t('admin.security.eventPasswordChangeFail'),
       admin_user_update:  t('admin.security.eventAdminUserUpdate'),
       admin_totp_disable: t('admin.security.eventAdminTotpDisable'),
       admin_user_delete:  t('admin.security.eventAdminUserDelete'),
@@ -7673,6 +7887,8 @@ function SecurityTab() {
         {t('admin.security.description')}
       </p>
 
+      <PasswordSection />
+
       <ScreenLockSection />
 
       {/* Login Protection — admin only */}
@@ -7681,8 +7897,9 @@ function SecurityTab() {
           background: 'var(--bg-secondary)', border: '1px solid var(--border)',
           borderRadius: 'var(--md-sys-shape-corner-medium)', padding: '20px 24px', marginBottom: 20,
         }}>
-          <div style={{ fontSize: 'var(--md-sys-typescale-body-medium-size)', fontWeight: 600, color: 'var(--text-primary)', marginBottom: 4 }}>
-            {t('admin.security.loginProtectionTitle')}
+          <div style={{ fontSize: 'var(--md-sys-typescale-body-medium-size)', fontWeight: 600, color: 'var(--text-primary)', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span>{t('admin.security.loginProtectionTitle')}</span>
+            <AdminOnlyBadge />
           </div>
           <div style={{ fontSize: 'var(--md-sys-typescale-body-small-size)', color: 'var(--text-tertiary)', marginBottom: 16 }}>
             {t('admin.security.loginProtectionDesc')}
@@ -7742,8 +7959,9 @@ function SecurityTab() {
           background: 'var(--bg-secondary)', border: '1px solid var(--border)',
           borderRadius: 'var(--md-sys-shape-corner-medium)', padding: '20px 24px', marginBottom: 20,
         }}>
-          <div style={{ fontSize: 'var(--md-sys-typescale-body-medium-size)', fontWeight: 600, color: 'var(--text-primary)', marginBottom: 4 }}>
-            {t('admin.security.mailPolicyTitle')}
+          <div style={{ fontSize: 'var(--md-sys-typescale-body-medium-size)', fontWeight: 600, color: 'var(--text-primary)', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span>{t('admin.security.mailPolicyTitle')}</span>
+            <AdminOnlyBadge />
           </div>
           <div style={{ fontSize: 'var(--md-sys-typescale-body-medium-size)', color: 'var(--text-secondary)', marginBottom: 16 }}>
             {t('admin.security.mailPolicyDesc')}
@@ -7997,8 +8215,9 @@ function SecurityTab() {
           background: 'var(--bg-secondary)', border: '1px solid var(--border)',
           borderRadius: 'var(--md-sys-shape-corner-medium)', padding: '20px 24px', marginBottom: 20,
         }}>
-          <div style={{ fontSize: 'var(--md-sys-typescale-body-medium-size)', fontWeight: 600, color: 'var(--text-primary)', marginBottom: 4 }}>
-            {t('admin.security.mfaEnforcementTitle')}
+          <div style={{ fontSize: 'var(--md-sys-typescale-body-medium-size)', fontWeight: 600, color: 'var(--text-primary)', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span>{t('admin.security.mfaEnforcementTitle')}</span>
+            <AdminOnlyBadge />
           </div>
           <div style={{ fontSize: 'var(--md-sys-typescale-body-small-size)', color: 'var(--text-tertiary)', marginBottom: 12 }}>
             {t('admin.security.mfaEnforcementDesc')}
@@ -8165,8 +8384,9 @@ function SecurityTab() {
       {user?.isAdmin && (
         <div style={{ marginTop: 24 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-            <div style={{ fontSize: 'var(--md-sys-typescale-body-medium-size)', fontWeight: 600, color: 'var(--text-primary)' }}>
-              {t('admin.security.activityTitle')}
+            <div style={{ fontSize: 'var(--md-sys-typescale-body-medium-size)', fontWeight: 600, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span>{t('admin.security.activityTitle')}</span>
+              <AdminOnlyBadge />
             </div>
             <MaterialButton variant="outlined"
               onClick={loadAuthEvents}
@@ -8553,6 +8773,7 @@ function makeSearchIndex(t) {
     { label: t('admin.messageList.autosaveDrafts'), keywords: ['autosave', 'auto save', 'save draft', 'drafts', 'automatic save'], tab: 'behavior', breadcrumb: behaviorCrumb },
     { label: t('admin.messageList.afterRemove'), keywords: ['next message', 'auto advance', 'after delete', 'after archive', 'open next', 'previous message'], tab: 'behavior', breadcrumb: behaviorCrumb },
     { label: t('admin.messageList.markReadBehavior'), keywords: ['mark read', 'mark as read', 'read delay', 'auto read', 'manual read', 'unread'], tab: 'behavior', breadcrumb: behaviorCrumb },
+    { label: t('admin.messageList.undoSend'), keywords: ['undo send', 'undo', 'unsend', 'send delay', 'recall sent', 'off'], tab: 'behavior', breadcrumb: behaviorCrumb },
     { label: t('admin.messageList.defaultSender'), keywords: ['from', 'sender', 'default sender', 'send from', 'alias', 'identity'], tab: 'behavior', breadcrumb: behaviorCrumb },
     { label: t('admin.messageList.defaultMailApp'), keywords: ['mailto', 'default app', 'default email', 'protocol handler', 'links'], tab: 'behavior', breadcrumb: behaviorCrumb },
     // Appearance > Fonts & Language
@@ -8571,6 +8792,7 @@ function makeSearchIndex(t) {
     { label: t('admin.categories.title'), keywords: ['categories', 'categorize', 'newsletter', 'promotion', 'social', 'automated', 'inbox tabs', 'sort emails', 'classify'], tab: 'categories', breadcrumb: tabLabel('categories') },
     { label: t('admin.categories.gtdReveal'), keywords: ['gtd', 'todo', 'getting things done', 'watch', 'delegated', 'someday', 'reference', 'next action', 'waiting', 'inbox zero', 'pet'], tab: 'categories', subtab: 'gtd', breadcrumb: `${tabLabel('categories')} › ${t('admin.categories.gtdReveal')}` },
     // Security
+    { label: t('admin.security.password.title'), keywords: ['password', 'change password', 'new password', 'reset password', 'credentials'], tab: 'security', subtab: 'security', breadcrumb: secCrumb },
     { label: t('admin.security.totpTitle'), keywords: ['2fa', 'totp', 'authenticator', 'two factor', 'otp', 'two-factor', 'mfa', 'security code'], tab: 'security', subtab: 'security', breadcrumb: secCrumb },
     { label: t('admin.apiTokens.title'), keywords: ['api', 'token', 'api token', 'access token', 'personal access token', 'bearer', 'mcp', 'script', 'revoke'], tab: 'security', subtab: 'security', breadcrumb: secCrumb },
     { label: t('admin.security.ssoTitle'), keywords: ['sso', 'linked', 'identity', 'provider', 'link', 'unlink', 'oidc', 'connect identity'], tab: 'security', subtab: 'security', breadcrumb: secCrumb },
@@ -8590,7 +8812,8 @@ function makeSearchIndex(t) {
     // Shortcuts (desktop only)
     { label: tabLabel('shortcuts'), keywords: ['shortcut', 'keyboard', 'hotkey', 'keybind', 'key binding', 'compose shortcut', 'reply shortcut'], tab: 'shortcuts', mobileHidden: true, breadcrumb: tabLabel('shortcuts') },
     // Admin-only
-    { label: t('admin.systemEmail.tabUsers'), keywords: ['user', 'invite', 'admin', 'role', 'manage users', 'add user'], tab: 'users', adminOnly: true, breadcrumb: tabLabel('users') },
+    { label: t('admin.systemEmail.tabUsers'), keywords: ['user', 'invite', 'admin', 'role', 'manage users'], tab: 'users', adminOnly: true, breadcrumb: tabLabel('users') },
+    { label: t('admin.users.addUserTitle'), keywords: ['add user', 'new user', 'create user', 'create account', 'without invite'], tab: 'users', adminOnly: true, breadcrumb: tabLabel('users') },
     { label: t('admin.systemEmail.tabEmail'), keywords: ['system email', 'smtp', 'admin email', 'invite email', 'outgoing email'], tab: 'users', adminOnly: true, breadcrumb: tabLabel('users') },
     { label: t('admin.sso.title'), keywords: ['sso', 'oidc', 'single sign on', 'single sign-on', 'oauth', 'provider', 'identity provider', 'log in to mailflow'], tab: 'sso', adminOnly: true, breadcrumb: tabLabel('sso') },
     { label: t('admin.backup.title'), keywords: ['backup', 'restore', 'export', 'import', 'migrate', 'move server', 'transfer', 'download settings'], tab: 'backup', adminOnly: true, breadcrumb: tabLabel('backup') },
@@ -8800,6 +9023,7 @@ export default function AdminPanel() {
                 <span style={{ display: 'flex', opacity: adminTab === tab.id && !searchResults ? 1 : 0.7 }}>{tab.icon}</span>
                 {t(tab.labelKey)}
                 {tab.beta && <span style={{ fontSize: 'var(--md-sys-typescale-body-small-size)', fontWeight: 700, letterSpacing: '0.06em', padding: '1px 4px', borderRadius: 'var(--md-sys-shape-corner-extra-small)', background: 'var(--md-sys-color-secondary-container)', color: 'var(--md-sys-color-on-secondary-container)' }}>BETA</span>}
+                {showsAdminBadge(tab) && <AdminOnlyBadge inverted={adminTab === tab.id && !searchResults} />}
               </MaterialButton>
             ))}
           </div>
@@ -8896,6 +9120,7 @@ export default function AdminPanel() {
                       </span>
                       <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{t(tab.labelKey)}</span>
                       {tab.beta && <span style={{ fontSize: 'var(--md-sys-typescale-body-small-size)', fontWeight: 700, letterSpacing: '0.06em', padding: '1px 4px', borderRadius: 'var(--md-sys-shape-corner-extra-small)', background: 'color-mix(in srgb, var(--accent) 15%, transparent)', color: 'var(--accent)', flexShrink: 0 }}>BETA</span>}
+                      {showsAdminBadge(tab) && <AdminOnlyBadge />}
                     </MaterialButton>
                   );
                 })}

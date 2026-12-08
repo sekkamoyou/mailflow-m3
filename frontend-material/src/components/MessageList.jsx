@@ -64,7 +64,7 @@ import { createLatestRequest } from '../utils/latestRequest.js';
 import { refreshListWindow, createTrailingRefresh } from '../utils/listRefresh.js';
 import { applyReadGuard as guardReads, clearReadGuard, failMarkRead, setPending, settleMarkRead } from '../utils/pendingReads.js';
 import { readIntentSince, releaseReadIntent, reserveReadIntent } from '../utils/readOrder.js';
-import { applyDeleteGuard, clearDeleteGuard, clearPendingDelete, setCompletedDelete, setPendingDelete, threadDeleteGuardKey } from '../utils/pendingDeletes.js';
+import { applyDeleteGuard, clearDeleteGuard, clearPendingDelete, holdRemoval, setCompletedDelete, setPendingDelete, threadDeleteGuardKey } from '../utils/pendingDeletes.js';
 import {
   archiveInChunks,
   archiveTargetGroupsForRows,
@@ -712,7 +712,7 @@ function MailboxList({ searchHost }) {
     const seq = ++searchSeq.current;
     searchTimer.current = setTimeout(async () => {
       try {
-        const data = await api.search(searchQuery, selectedAccountId || undefined, { offset: 0, limit: searchPageSize, folder: searchFolder });
+        const data = await api.search(searchQuery, selectedAccountId || undefined, { offset: 0, limit: searchPageSize, folder: searchFolder, unreadOnly });
         if (searchSeq.current !== seq) return;
         searchFetchedOffsetRef.current = data.messages.length;
         setSearchResults(applyReadGuard(data.messages));
@@ -732,7 +732,7 @@ function MailboxList({ searchHost }) {
       }
     }, 300);
     return () => clearTimeout(searchTimer.current);
-  }, [searchQuery, selectedAccountId, searchFolder, searchPageSize, searchReloadToken, unifiedInboxAccountKey, applyReadGuard, setIsSearching, setSearchResults]);
+  }, [searchQuery, selectedAccountId, searchFolder, searchPageSize, unreadOnly, searchReloadToken, unifiedInboxAccountKey, applyReadGuard, setIsSearching, setSearchResults]);
 
   // Re-run an active search (and refresh the folder view) after inbox rules run, since
   // rules can move messages out of the searched folder and a search snapshot would
@@ -757,7 +757,7 @@ function MailboxList({ searchHost }) {
     setSearchLoadingMore(true);
     try {
       const offset = searchFetchedOffsetRef.current;
-      const data = await api.search(qSnapshot, selectedAccountId || undefined, { offset, limit: searchPageSize, folder: searchFolder });
+      const data = await api.search(qSnapshot, selectedAccountId || undefined, { offset, limit: searchPageSize, folder: searchFolder, unreadOnly });
       // Discard results if the query, account or folder changed while we were fetching
       if (searchSeq.current !== seq || useStore.getState().searchQuery !== qSnapshot) return;
       searchFetchedOffsetRef.current = offset + data.messages.length;
@@ -769,14 +769,14 @@ function MailboxList({ searchHost }) {
     } finally {
       setSearchLoadingMore(false);
     }
-  }, [searchQuery, selectedAccountId, searchFolder, searchPageSize, searchLoadingMore, applyReadGuard]);
+  }, [searchQuery, selectedAccountId, searchFolder, searchPageSize, unreadOnly, searchLoadingMore, applyReadGuard]);
 
   const prefetchSearchAfterRemoval = useCallback(async (offset) => {
     const qSnapshot = useStore.getState().searchQuery;
     if (!qSnapshot.trim()) return;
     const seq = searchSeq.current;
     try {
-      const data = await api.search(qSnapshot, selectedAccountId || undefined, { offset, limit: searchPageSize, folder: searchFolder });
+      const data = await api.search(qSnapshot, selectedAccountId || undefined, { offset, limit: searchPageSize, folder: searchFolder, unreadOnly });
       if (searchSeq.current !== seq || useStore.getState().searchQuery !== qSnapshot) return;
       searchFetchedOffsetRef.current = Math.max(searchFetchedOffsetRef.current, offset + data.messages.length);
       const additions = applyReadGuard(data.messages);
@@ -793,7 +793,7 @@ function MailboxList({ searchHost }) {
     } catch (err) {
       console.error('Search prefetch after delete failed:', err);
     }
-  }, [selectedAccountId, searchFolder, searchPageSize, applyReadGuard]);
+  }, [selectedAccountId, searchFolder, searchPageSize, unreadOnly, applyReadGuard]);
 
   // Infinite scroll + scroll-to-top visibility
   const handleScroll = useCallback(() => {
@@ -1267,6 +1267,7 @@ function MailboxList({ searchHost }) {
     };
     const unread = unreadByAccount(messages);
     const accountIds = [...new Set(messages.map(m => m.account_id))];
+    const hold = holdRemoval(messages);
     messages.forEach(m => removeMessage(m.id));
     unread.forEach((n, acct) => decrementUnread(acct, n, { undoable: true }));
 
@@ -1284,6 +1285,7 @@ function MailboxList({ searchHost }) {
       settled = true;
       timers.forEach(timer => releaseUndoable(timer));
       timers.clear();
+      hold.release();
       // Restore the messages in their original position (re-sort by date).
       useStore.getState().restoreMessages(messages);
       unread.forEach((n, acct) => incrementUnread(acct, n));
@@ -1302,6 +1304,7 @@ function MailboxList({ searchHost }) {
       results.forEach((r, i) => {
         if (r.status === 'rejected' || r.value?.__failed) failed.push(ids[i]);
       });
+      hold.settle(ids.filter(id => !failed.includes(id)));
       if (failed.length) {
         const failedMsgs = messages.filter(m => failed.includes(m.id));
         useStore.getState().restoreMessages(failedMsgs);
@@ -1740,15 +1743,18 @@ function MailboxList({ searchHost }) {
     // account — the server would just skip (and previously silently drop)
     // another account's copies from a folder that doesn't exist there.
     let moveIds = ids;
+    let threadMsgs = [];
     try {
       const resolved = await Promise.all(msgs.map(async (m) => {
         const thread = keepDraftsApart(await resolveMessagesForThreadAction(m), m.id);
         return thread.filter(tm => tm?.account_id === m.account_id);
       }));
-      moveIds = [...new Set([...ids, ...resolved.flat().map(m => m?.id).filter(Boolean)])];
+      threadMsgs = resolved.flat().filter(Boolean);
+      moveIds = [...new Set([...ids, ...threadMsgs.map(m => m.id).filter(Boolean)])];
     } catch (err) {
       console.error('Failed to load thread for bulk move:', err.message);
     }
+    const hold = holdRemoval([...msgs, ...threadMsgs, ...moveIds]);
     ids.forEach(id => removeMessage(id));
     msgs.forEach(msg => { if (!msg.is_read) decrementUnread(msg.account_id, 1, { undoable: true }); });
     setSelectedIds(new Set());
@@ -1760,6 +1766,7 @@ function MailboxList({ searchHost }) {
       try {
         const result = await api.bulkMove(moveIds, folder);
         const movedSet = new Set(result.moved ?? []);
+        hold.settle(movedSet);
         const failedCount = moveIds.filter(id => !movedSet.has(id)).length;
         if (failedCount > 0) {
           const failedMsgs = msgs.filter(msg => !movedSet.has(msg.id));
@@ -1770,6 +1777,7 @@ function MailboxList({ searchHost }) {
         }
       } catch (err) {
         console.error('Bulk move failed:', err);
+        hold.release();
         useStore.getState().restoreMessages(msgs);
         addNotification({ title: t('messageList.bulkMoved.failTitle'), body: t('messageList.bulkMoved.failBody', { count: moveIds.length }) });
       }
@@ -1781,6 +1789,7 @@ function MailboxList({ searchHost }) {
         // Already sent (a flush, as the page went into the back-forward cache): nothing to undo.
         if (!releaseUndoable(timer)) return;
         undone = true;
+        hold.release();
         useStore.getState().restoreMessages(msgs);
         msgs.forEach(msg => { if (!msg.is_read) incrementUnread(msg.account_id); });
       },
@@ -2471,6 +2480,7 @@ function MailboxList({ searchHost }) {
         moveMessages = moveMessages.filter(msg => msg?.account_id === moved.account_id);
         const moveIds = [...new Set(moveMessages.map(msg => msg.id).filter(Boolean))];
         if (!moveIds.length) moveIds.push(moved.id);
+        const moveHold = holdRemoval([moved, ...moveMessages, ...moveIds]);
         removeMessage(moved.id);
         if (!moved.is_read) decrementUnread(moved.account_id, 1, { undoable: true });
         // Remove the moved message from the selection so the action bar doesn't
@@ -2490,6 +2500,7 @@ function MailboxList({ searchHost }) {
             // moves fail or are skipped) — surface partial failures instead of
             // letting the thread silently reappear on the next sync.
             const movedSet = new Set(result.moved ?? []);
+            moveHold.settle(movedSet);
             const failedCount = moveIds.filter(id => !movedSet.has(id)).length;
             if (failedCount > 0) {
               if (!movedSet.has(moved.id)) {
@@ -2502,6 +2513,7 @@ function MailboxList({ searchHost }) {
             }
           } catch (err) {
             console.error('Move failed:', err.message);
+            moveHold.release();
             useStore.getState().restoreMessages([moved]);
             if (!moved.is_read) incrementUnread(moved.account_id);
             addNotification({ title: t('message.moved.failTitle'), body: t('message.moved.failBody') });
@@ -2514,6 +2526,7 @@ function MailboxList({ searchHost }) {
             // Already sent (a flush, as the page went into the back-forward cache): nothing to undo.
             if (!releaseUndoable(moveTimer)) return;
             moveUndone = true;
+            moveHold.release();
             useStore.getState().restoreMessages([moved]);
             if (!moved.is_read) incrementUnread(moved.account_id);
           },

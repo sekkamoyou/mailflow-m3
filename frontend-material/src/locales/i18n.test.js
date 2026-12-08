@@ -338,6 +338,10 @@ const SAME_VALUE_ALLOWED = {
 
   // "Admin" — used as-is in de, en, es, fr, it
   'admin.users.adminBadge': [['de', 'en', 'es', 'fr', 'it', 'ptBR']],
+  // The badge on admin-only settings (#816), the same word
+  'admin.adminOnly.badge': [['cs', 'de', 'en', 'es', 'fr', 'it', 'pl', 'ptBR']],
+  // "Password" is the Italian word too
+  'admin.security.password.title': [['en', 'it']],
 
   // "Error: {{message}}" — "Error" is the same word in en and es
   'common.error': [['en', 'es']],
@@ -551,6 +555,7 @@ const SAME_VALUE_ALLOWED = {
   'message.print':                                   [['es', 'ptBR']], // "Imprimir"
   'message.reply':                                   [['es', 'ptBR']], // "Responder"
   'message.replyAll':                                [['es', 'ptBR']], // "Responder a todos"
+  'message.showOriginalBody':                        [['es', 'ptBR']], // "Mostrar original"
   'message.summarize':                               [['es', 'ptBR']], // "Resumir"
   'message.to':                                      [['es', 'ptBR']], // "Para:"
   'messageList.moveToFolder':                        [['es', 'ptBR']], // "Mover"

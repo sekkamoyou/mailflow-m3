@@ -147,6 +147,14 @@ describe('conversation pane', () => {
     assert.equal(pane.style.overflow, 'hidden', 'and it shrinks to its share of a column');
   });
 
+  test('the conversation\'s subject heads the pane, below the thread actions', () => {
+    const heading = document.querySelector('#root h2');
+    assert.equal(heading?.textContent, 'Re: Welcome', 'the newest message\'s subject, as the phone\'s back bar shows');
+    assert.ok(
+      document.querySelector('#root button[aria-label="message.archive"]').compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING,
+      'under the toolbar, pinned above the cards');
+  });
+
   test('the opened message actually renders its body, not a permanent skeleton', async () => {
     // The request going out is not enough. An earlier version listed the loading flag in
     // the fetch effect's dependencies, so setLoading re-ran the effect and its cleanup
@@ -538,53 +546,64 @@ describe('conversation actions', () => {
     for (const b of toolbar.querySelectorAll('button')) assert.equal(b.textContent.trim(), '', `${b.getAttribute('aria-label')} is an icon`);
   });
 
-  test('a conversation card translates its subject and body in place and restores the same frame', async t => {
-    const { user, bodyTranslations } = useStore.getState();
-    const originalTranslationsApi = api.bodyTranslations;
-    let translation = null;
-    api.bodyTranslations = {
-      get: async () => ({ translation }),
-      save: async (_id, _language, _source, segments) => {
-        translation = { segments, translated: true };
-        return { translation };
-      },
-      setView: async (_id, _language, _source, translated) => {
-        translation = { ...translation, translated };
-        return { translation };
-      },
-    };
-    t.after(() => {
-      api.bodyTranslations = originalTranslationsApi;
-      return React.act(async () => useStore.setState({ user, bodyTranslations }));
+  for (const [id, originalSubject] of [['m3', 'Re: Welcome'], ['m1', 'Welcome']]) {
+    test(`conversation message ${id} translates its subject and body and restores the same frame`, async t => {
+      const { user, bodyTranslations } = useStore.getState();
+      const originalTranslationsApi = api.bodyTranslations;
+      const translations = new Map();
+      api.bodyTranslations = {
+        get: async messageId => ({ translation: translations.get(messageId) }),
+        save: async (messageId, _language, _source, segments) => {
+          const translation = { segments, translated: true };
+          translations.set(messageId, translation);
+          return { translation };
+        },
+        setView: async (messageId, _language, _source, translated) => {
+          const translation = { ...translations.get(messageId), translated };
+          translations.set(messageId, translation);
+          return { translation };
+        },
+      };
+      t.after(() => {
+        api.bodyTranslations = originalTranslationsApi;
+        return React.act(async () => useStore.setState({ user, bodyTranslations }));
+      });
+      await React.act(async () => {
+        useStore.setState({ user: { id: 'translation-fixture-user' }, bodyTranslations: new Map() });
+        root.render(React.createElement(ConversationPane, { key: 'translation', threadId: '<1@x>', folder: 'INBOX', selectedMessageId: id }));
+      });
+      await React.act(async () => { await new Promise(r => setTimeout(r, 50)); });
+      const message = card(id);
+      const frame = message.querySelector('iframe');
+      const control = () => message.querySelector('.material-body-translation-controls button');
+      assert.ok(frame);
+      await React.act(async () => {
+        frame.contentDocument.body.innerHTML = new dom.window.DOMParser()
+          .parseFromString(frame.getAttribute('srcdoc'), 'text/html').body.innerHTML;
+        frame.dispatchEvent(new dom.window.Event('load'));
+      });
+      assert.equal(control()?.textContent, 'message.translateBody');
+      await click(control());
+      const request = requests.findLast(entry => entry.url.endsWith('/ai/chat'));
+      const { messages, purpose } = JSON.parse(request.body);
+      assert.match(messages.at(-1).content, /Translate this email into English/);
+      assert.equal(purpose, 'translate');
+      const bodyText = () => frame.contentDocument.querySelector('p').textContent;
+      const heading = document.querySelector('h2');
+      const cardSubject = message.querySelector('.material-conversation-message-subject');
+      if (id === 'm3') assert.equal(cardSubject, null);
+      else assert.equal(heading.textContent, 'Re: Welcome');
+      const subjectText = () => (id === 'm3' ? heading : cardSubject).textContent;
+      assert.equal(bodyText(), 'Translated sample.');
+      assert.equal(subjectText(), 'Translated conversation subject');
+      if (id === 'm1') assert.equal(heading.textContent, 'Re: Welcome');
+      assert.equal(control()?.textContent, 'message.showOriginalBody');
+      await click(control());
+      assert.equal(bodyText(), `body of ${id}`);
+      assert.equal(subjectText(), originalSubject);
+      assert.equal(message.querySelector('iframe'), frame);
     });
-    await React.act(async () => {
-      useStore.setState({ user: { id: 'translation-fixture-user' }, bodyTranslations: new Map() });
-      root.render(React.createElement(ConversationPane, { key: 'translation', threadId: '<1@x>', folder: 'INBOX', selectedMessageId: 'm1' }));
-    });
-    await React.act(async () => { await new Promise(r => setTimeout(r, 50)); });
-    const message = card('m1');
-    const frame = message.querySelector('iframe');
-    const control = () => message.querySelector('.material-body-translation-controls button');
-    assert.ok(frame);
-    await React.act(async () => {
-      frame.contentDocument.body.innerHTML = new dom.window.DOMParser()
-        .parseFromString(frame.getAttribute('srcdoc'), 'text/html').body.innerHTML;
-      frame.dispatchEvent(new dom.window.Event('load'));
-    });
-    assert.equal(control()?.textContent, 'message.translateBody');
-    await click(control());
-    const request = requests.findLast(entry => entry.url.endsWith('/ai/chat'));
-    assert.match(JSON.parse(request.body).messages.at(-1).content, /Translate this email into English/);
-    const bodyText = () => frame.contentDocument.querySelector('p').textContent;
-    const subjectText = () => message.querySelector('.material-conversation-message-subject').textContent;
-    assert.equal(bodyText(), 'Translated sample.');
-    assert.equal(subjectText(), 'Translated conversation subject');
-    assert.equal(control()?.textContent, 'message.showOriginalBody');
-    await click(control());
-    assert.equal(bodyText(), 'body of m1');
-    assert.equal(subjectText(), 'Welcome');
-    assert.equal(message.querySelector('iframe'), frame);
-  });
+  }
 
   test('the reply menu opens in its portal and Escape restores the trigger', async () => {
     const options = button('m1', 'message.replyOptions');
@@ -688,6 +707,7 @@ describe('conversation actions', () => {
   });
 
   test('AI actions run on the message and pin the result above it', async () => {
+    const requestStart = requests.length;
     const aiButton = button('m1', 'message.aiActions');
     assert.ok(aiButton, 'an open message offers AI actions when AI is enabled');
     await click(aiButton);
@@ -698,14 +718,14 @@ describe('conversation actions', () => {
     await click(summarize);
     assert.equal(aiButton.hasAttribute('data-selected'), false);
     await React.act(async () => { await new Promise(r => setTimeout(r, 100)); });
-    const chat = requests.find(r => r.url.includes('/ai/chat'));
+    const chat = requests.slice(requestStart).find(r => r.url.endsWith('/ai/chat'));
     assert.ok(chat, 'the action went to the AI endpoint');
     const { messages, purpose } = JSON.parse(chat.body);
     assert.deepEqual(messages.map(message => message.role), ['system', 'user', 'user']);
     assert.doesNotMatch(messages[0].content, /body of m1/);
     assert.match(messages[1].content, /body of m1/);
     assert.doesNotMatch(messages[2].content, /body of m1/);
-    assert.equal(purpose, 'translate', 'body translation selects its own AI model');
+    assert.equal(purpose, 'summarize', 'the summary selects its own AI model');
     assert.match(card('m1').textContent, /Short summary\./, 'the result is pinned on this message');
     assert.doesNotMatch(card('m3').textContent, /Short summary/, 'and only on this message');
   });
@@ -928,6 +948,7 @@ describe('conversation pane on a phone', () => {
       assert.ok(
         back.parentElement.compareDocumentPosition(actionsRow) & Node.DOCUMENT_POSITION_FOLLOWING,
         'and they sit below the bar, not under the status bar');
+      assert.equal(container.querySelector('h2'), null, 'the back bar carries the subject, so no second heading');
     } finally {
       await React.act(async () => mobileRoot.unmount());
       container.remove();

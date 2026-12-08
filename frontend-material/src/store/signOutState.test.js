@@ -100,16 +100,33 @@ test('nor the settings held only in memory', () => {
     blockRemoteImages: false, imageWhitelist: { addresses: ['sender@example.invalid'], domains: [] },
     hiddenFolders: { 'acct-a': ['HR'] }, shortcuts: { archive: 'z' }, autoLockMinutes: 5,
     categorizationEnabled: true, gtdPetSlug: 'cat',
-    autoOpenReplyDrafts: true, afterRemove: 'list', darkEmailBodies: false, autosaveDrafts: false,
+    autoOpenReplyDrafts: true, afterRemove: 'list', darkEmailBodies: false, autosaveDrafts: false, undoSendSeconds: 0,
     favoriteFolders: [{ accountId: 'acct-a', path: 'HR' }], recentFolders: [{ accountId: 'acct-a', path: 'HR' }],
     defaultSender: 'account:acct-a', collapsedFolders: ['acct-a:HR'], expandedAccounts: { 'acct-a': true },
   };
   useStore.setState(settings);
   localStorage.setItem('mailflow_autosave_drafts', 'false');
+  localStorage.setItem('mailflow_undo_send_seconds', '0');
   sessionExpires();
   s().setUser({ id: 'bob' });
   assertDefaults(settings);
   assert.equal(localStorage.getItem('mailflow_autosave_drafts'), null);
+  assert.equal(localStorage.getItem('mailflow_undo_send_seconds'), null);
+});
+
+test('loads push priorities, autosave and Undo Send Off together', async (t) => {
+  t.mock.method(api, 'getPreferences', async () => ({
+    pushPriorities: { newsletter: 'low' },
+    autosaveDrafts: false,
+    undoSendSeconds: 0,
+  }));
+
+  await s().loadPreferences();
+
+  assert.equal(s().pushPriorities.newsletter, 'low');
+  assert.equal(s().autosaveDrafts, false);
+  assert.equal(s().undoSendSeconds, 0);
+  assert.equal(localStorage.getItem('mailflow_undo_send_seconds'), '0');
 });
 
 test('dark email bodies start on, for whoever has not chosen', () => {

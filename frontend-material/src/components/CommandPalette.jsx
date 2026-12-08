@@ -7,8 +7,10 @@ import { useMobile } from '../hooks/useMobile.js';
 import { THEMES } from '../themes.js';
 import { api } from '../utils/api.js';
 import { labelPickerOptions, pickerNavigationDirection, executeLabelChoice } from '../utils/labelPicker.js';
+import { matchesPaletteQuery, paletteFolders } from '../utils/paletteFolders.js';
 
 const THEME_NAMES = Object.keys(THEMES);
+const MAX_FOLDER_RESULTS = 50;
 
 function buildActions({ t, openCompose, setSelectedAccount, setShowAdmin, setAdminTab, theme, setTheme, accounts }) {
   const actions = [
@@ -69,7 +71,8 @@ export default function CommandPalette({ open, onClose, labelPickerMessage = nul
   const { t } = useTranslation();
   const isMobile = useMobile();
   const { openCompose, setSelectedAccount, setShowAdmin, setAdminTab, theme, setTheme,
-    accounts, folders, addNotification } = useStore();
+    accounts, folders, setFolders, addNotification, user } = useStore();
+  const userId = user?.id;
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const [listScrolled, setListScrolled] = useState(false);
@@ -90,9 +93,35 @@ export default function CommandPalette({ open, onClose, labelPickerMessage = nul
       }))
     : buildActions({ t, openCompose, setSelectedAccount, setShowAdmin, setAdminTab, theme, setTheme, accounts });
 
+  const folderActions = open && !labelPickerMessage && query.trim()
+    ? paletteFolders(accounts, folders, t)
+      .filter(folder => folder.path.toUpperCase() !== 'INBOX' && matchesPaletteQuery(folder.search, query))
+      .slice(0, MAX_FOLDER_RESULTS)
+      .map(folder => ({
+        id: `folder:${folder.accountId}:${folder.path}`,
+        label: t('commandPalette.actions.goToFolder', { folder: folder.name }),
+        detail: [folder.where, folder.account].filter(Boolean).join(' · '),
+        icon: <MaterialIcon name="folder" size={15} />,
+        run: () => setSelectedAccount(folder.accountId, folder.path),
+      }))
+    : [];
+
   const filtered = query.trim()
-    ? actions.filter(a => a.label.toLowerCase().includes(query.toLowerCase()))
+    ? [...actions.filter(action => action.label.toLowerCase().includes(query.toLowerCase())), ...folderActions]
     : actions;
+
+  useEffect(() => {
+    if (!open || labelPickerMessage) return;
+    let cancelled = false;
+    const cachedFolders = useStore.getState().folders;
+    for (const account of accounts) {
+      if (cachedFolders[account.id]) continue;
+      api.getFolders(account.id).then(result => {
+        if (!cancelled && useStore.getState().user?.id === userId) setFolders(account.id, result);
+      }).catch(() => {});
+    }
+    return () => { cancelled = true; };
+  }, [open, labelPickerMessage, accounts, setFolders, userId]);
 
   useEffect(() => {
     if (open) {
@@ -238,9 +267,14 @@ export default function CommandPalette({ open, onClose, labelPickerMessage = nul
               <span style={{ color: action.active ? 'var(--accent)' : 'var(--text-tertiary)', display: 'flex', flexShrink: 0 }}>
                 {action.icon}
               </span>
-              <span style={{ fontSize: 13, color: action.active ? 'var(--accent)' : 'var(--text-primary)', flex: 1 }}>
+              <span style={{ fontSize: 13, color: action.active ? 'var(--accent)' : 'var(--text-primary)', flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
                 {action.label}
               </span>
+              {action.detail && (
+                <span style={{ fontSize: 12, color: 'var(--text-tertiary)', flexShrink: 1, minWidth: 0, maxWidth: '45%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={action.detail}>
+                  {action.detail}
+                </span>
+              )}
               {action.active && (
                 <MaterialIcon name="check" size={12} />
               )}

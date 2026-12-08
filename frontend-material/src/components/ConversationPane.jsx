@@ -337,6 +337,7 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
   const headerContext = { message: headerMessage, account: accounts.find(account => account.id === headerMessage?.account_id) };
   const hasBackBar = isMobile || listFirst;
   const latest = newestConversationMessage(messages);
+  const threadSubject = translatedHeading?.id === latest?.id ? translatedHeading?.subject : latest?.subject;
   const mobileBackBar = hasBackBar && (
     <div className="material-reader-back-bar" style={{
       display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8,
@@ -359,7 +360,7 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
         fontSize: 'var(--md-sys-typescale-body-medium-size)', fontWeight: 500, color: 'var(--text-primary)',
         overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
       }}>
-        {(translatedHeading?.id === latest?.id ? translatedHeading?.subject : latest?.subject) || ''}
+        {threadSubject || ''}
       </div>
       {headerMessage && <HeaderTags key={headerMessage.id} messageId={headerMessage.id} />}
       {headerMessage && <PluginSlot name="message-header-meta" ctx={headerContext} />}
@@ -426,6 +427,17 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
         </>}
       </div>
 
+      {!hasBackBar && (
+        <h2 style={{
+          margin: 0, padding: '12px 16px', borderBottom: '1px solid var(--border-subtle)', flexShrink: 0,
+          fontSize: 'var(--md-sys-typescale-title-medium-size)', fontWeight: 600,
+          lineHeight: 1.3, fontFamily: 'var(--font-display)', color: 'var(--text-primary)',
+          overflowWrap: 'anywhere', background: 'var(--bg-primary)',
+        }}>
+          {threadSubject && threadSubject !== '(no subject)' ? threadSubject : t('message.noSubject')}
+        </h2>
+      )}
+
       {picker && (
         <ContextMenu
           x={picker.x}
@@ -480,7 +492,7 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
             selected={message.id === focusedId}
             onToggle={toggle}
             onUpdate={updateConversationMessage}
-            onHeadingTranslation={hasBackBar && message.id === latest?.id ? setTranslatedHeading : undefined}
+            onHeadingTranslation={message.id === latest?.id ? setTranslatedHeading : undefined}
             aiStatus={aiStatus}
             aiReplyEnabled={aiReplyEnabled}
           />
