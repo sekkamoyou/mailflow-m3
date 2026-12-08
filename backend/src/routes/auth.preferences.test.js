@@ -234,15 +234,16 @@ describe('PATCH /auth/preferences autosaveDrafts (#810)', () => {
     expect(query.mock.calls[0][0]).toContain("jsonb_build_object('autosaveDrafts', $52::boolean)");
     expect(query.mock.calls[0][1][51]).toBe(value);
   });
-  it('keeps notification priorities and draft autosaving in distinct parameters on the same patch', async () => {
+  it('stores all three preferences in distinct parameters on the same patch', async () => {
     const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
     await patchPreferences({ session: { userId: 'user-1' }, body: {
-      pushPriorities: { newsletter: 'normal' }, autosaveDrafts: false,
+      pushPriorities: { newsletter: 'normal' }, autosaveDrafts: false, undoSendSeconds: 0,
     } }, res);
     const [sql, params] = query.mock.calls[0];
     expect(sql).toContain("COALESCE(preferences->'pushPriorities', '{}'::jsonb) || $51::jsonb");
     expect(sql).toContain("jsonb_build_object('autosaveDrafts', $52::boolean)");
-    expect(params.slice(50)).toEqual(['{"newsletter":"normal"}', false]);
+    expect(sql).toContain("jsonb_build_object('undoSendSeconds', $53::text)");
+    expect(params.slice(50)).toEqual(['{"newsletter":"normal"}', false, '0']);
     expect(res.json).toHaveBeenCalledWith({ ok: true });
   });
   it('leaves it alone when not sent', async () => {
@@ -395,5 +396,29 @@ describe('PATCH /auth/preferences timeFormat (#758)', () => {
   it('leaves timeFormat alone when it is not sent', async () => {
     await patchPreferences({ session: { userId: 'user-1' }, body: { pageSize: '50' } }, res());
     expect(query.mock.calls[0][1][48]).toBeNull();
+  });
+});
+
+describe('PATCH /auth/preferences undoSendSeconds (#769)', () => {
+  const res = () => ({ status: vi.fn().mockReturnThis(), json: vi.fn() });
+
+  for (const value of [0, 5, 10, 20, 30]) {
+    it(`stores ${value}`, async () => {
+      await patchPreferences({ session: { userId: 'user-1' }, body: { undoSendSeconds: value } }, res());
+      const [sql, params] = query.mock.calls[0];
+      expect(sql).toContain("jsonb_build_object('undoSendSeconds', $53::text)");
+      // 0 (Off) is a real value, not an absence: it must arrive as '0', not null.
+      expect(params[52]).toBe(String(value));
+    });
+  }
+
+  it('ignores an unknown value rather than persisting it', async () => {
+    await patchPreferences({ session: { userId: 'user-1' }, body: { undoSendSeconds: 7 } }, res());
+    expect(query.mock.calls[0][1][52]).toBeNull();
+  });
+
+  it('leaves undoSendSeconds alone when it is not sent', async () => {
+    await patchPreferences({ session: { userId: 'user-1' }, body: { pageSize: '50' } }, res());
+    expect(query.mock.calls[0][1][52]).toBeNull();
   });
 });
