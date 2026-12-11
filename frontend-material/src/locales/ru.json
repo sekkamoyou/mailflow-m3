@@ -288,6 +288,7 @@
     "dropToAttach": "Отпустите файлы, чтобы прикрепить их"
   },
   "message": {
+    "naverReadUnconfirmed": "Не удалось сохранить статус прочтения в NAVER.",
     "find": {
       "title": "Поиск",
       "close": "Закрыть поиск",

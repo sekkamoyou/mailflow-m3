@@ -288,6 +288,7 @@
     "dropToAttach": "파일을 놓으면 첨부됩니다"
   },
   "message": {
+    "naverReadUnconfirmed": "네이버에 읽음 상태를 저장하지 못했습니다.",
     "printConversation": "대화 인쇄",
     "conversationActions": "대화 작업",
     "preparingPrint": "인쇄 준비 중…",

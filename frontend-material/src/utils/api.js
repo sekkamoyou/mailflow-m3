@@ -448,6 +448,7 @@ export const api = {
       setTimeout(() => {
         window.dispatchEvent(new Event('mailflow:refresh'));
         window.dispatchEvent(new Event('mailflow:counts_refresh'));
+        if (read) window.dispatchEvent(new Event('mailflow:read_unconfirmed'));
       }, 0);
     }
     throw error;

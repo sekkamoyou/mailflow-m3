@@ -288,6 +288,7 @@
     "dropToAttach": "Drop files to attach"
   },
   "message": {
+    "naverReadUnconfirmed": "Couldn’t save the read status on NAVER.",
     "find": {
       "title": "Search",
       "close": "Close search",

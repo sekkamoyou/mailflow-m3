@@ -288,6 +288,7 @@
     "dropToAttach": "Dateien zum Anhängen hier ablegen"
   },
   "message": {
+    "naverReadUnconfirmed": "Der Lesestatus konnte bei NAVER nicht gespeichert werden.",
     "find": {
       "title": "Suchen",
       "close": "Suche schließen",

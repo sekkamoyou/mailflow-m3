@@ -512,6 +512,12 @@ export default function MailApp() {
     };
   }, [setAccounts, setUnreadCounts, setTodoistConnected]);
 
+  useEffect(() => {
+    const notifyReadFailure = () => addNotification({ type: 'error', title: t('message.naverReadUnconfirmed') });
+    window.addEventListener('mailflow:read_unconfirmed', notifyReadFailure);
+    return () => window.removeEventListener('mailflow:read_unconfirmed', notifyReadFailure);
+  }, [addNotification, t]);
+
   // WebSocket-independent periodic refresh of the open message list, at the user's chosen sync
   // interval. Only fires when the tab is visible AND the socket is not OPEN — a true fallback so
   // read state and new mail still converge if the WebSocket is down, without redundant refetching

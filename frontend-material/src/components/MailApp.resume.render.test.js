@@ -155,6 +155,20 @@ describe('MailApp: returning to the tab', () => {
   });
 });
 
+test('an unconfirmed NAVER read adds a visible and announced error', async () => {
+  const { notifications } = useStore.getState();
+  try {
+    await React.act(async () => {
+      useStore.setState({ notifications: [] });
+      window.dispatchEvent(new Event('mailflow:read_unconfirmed'));
+    });
+    assert.equal(document.querySelector('.material-snackbar').textContent.includes('message.naverReadUnconfirmed'), true);
+    assert.equal(document.querySelector('[data-announce="alert"]').textContent, 'message.naverReadUnconfirmed');
+  } finally {
+    await React.act(async () => useStore.setState({ notifications }));
+  }
+});
+
 test('mobile has no bottom navigation or rail, and desktop keeps its folder navigation', async () => {
   const width = window.innerWidth;
   const mountAt = async width => {

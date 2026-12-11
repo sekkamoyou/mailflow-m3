@@ -489,6 +489,7 @@
     "searchScopeNote": "Hledání pouze ve složce „{{folder}}“"
   },
   "message": {
+    "naverReadUnconfirmed": "Stav přečtení se v NAVERu nepodařilo uložit.",
     "find": {
       "title": "Hledat",
       "close": "Zavřít hledání",

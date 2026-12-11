@@ -288,6 +288,7 @@
     "dropToAttach": "拖放文件以添加附件"
   },
   "message": {
+    "naverReadUnconfirmed": "无法在 NAVER 上保存已读状态。",
     "find": {
       "title": "搜索",
       "close": "关闭搜索",

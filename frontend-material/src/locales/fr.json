@@ -288,6 +288,7 @@
     "dropToAttach": "Déposez les fichiers pour les joindre"
   },
   "message": {
+    "naverReadUnconfirmed": "Impossible d’enregistrer l’état de lecture sur NAVER.",
     "find": {
       "title": "Rechercher",
       "close": "Fermer la recherche",

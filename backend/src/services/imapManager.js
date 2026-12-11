@@ -7584,10 +7584,19 @@ export class ImapManager {
     console.log(`setFlag: uid=${uid} folder=${folder} flag=${flag} value=${value}`);
 
     const verifyRead = flag === '\\Seen' && isNaverInbox(account, folder);
-    const confirmRead = async (client) => {
+    const fetchReadFlag = async (client) => {
       // A tagged OK from UID STORE can mean it matched no message.
       const message = await client.fetchOne(String(uid), { uid: true, flags: true }, { uid: true });
-      return Number(message?.uid) === Number(uid) && message.flags instanceof Set && message.flags.has(flag) === value;
+      if (Number(message?.uid) !== Number(uid) || !(message.flags instanceof Set)) return null;
+      return message.flags.has(flag);
+    };
+    const confirmRead = async (client, isExpired = () => false) => {
+      const seen = await fetchReadFlag(client);
+      if (seen === value) return true;
+      // Retry a read only when FETCH found this UID without its Seen flag.
+      if (!value || seen !== false || isExpired()) return false;
+      const retried = await client.messageFlagsAdd(String(uid), [flag], { uid: true });
+      return retried !== false && !isExpired() && (await fetchReadFlag(client)) === true;
     };
 
     // Attempt 0: the persistent IDLE connection, the way Thunderbird stores flags: DONE,
@@ -7632,7 +7641,7 @@ export class ImapManager {
             if (applied === false) throw new Error('server did not apply flag on persistent session');
             if (verifyRead && !expired) {
               checkingRead = true;
-              return await confirmRead(client);
+              return await confirmRead(client, () => expired);
             }
             return !verifyRead;
           } finally { lock.release(); }

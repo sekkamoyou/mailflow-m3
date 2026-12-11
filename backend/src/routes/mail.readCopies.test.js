@@ -25,14 +25,14 @@ import { query } from '../services/db.js';
 import { pluginRegistry } from '../plugins/registry.js';
 const A = 'a0000000-0000-4000-8000-000000000001', B = 'b0000000-0000-4000-8000-000000000002', C = 'c0000000-0000-4000-8000-000000000003';
 const MID = '<copy@example.test>';
-let account, rows, wire, hold, releaseHold, gtd, labels, failFolder, selectionError, selectionChange, selectionHold, releaseSelection, otherAccounts, events, serverSeen, unconfirmedUids, confirmations, stores, serial = 0;
+let account, rows, wire, hold, releaseHold, gtd, labels, failFolder, selectionError, selectionChange, selectionHold, releaseSelection, otherAccounts, events, serverSeen, ignoredStores, confirmations, stores, commands, serial = 0;
 class Mailbox extends EventEmitter {
   constructor() { super(); this.usable = true; this.capabilities = new Set(['MOVE', 'UIDPLUS']); }
-  async connect() {}
+  async connect() { commands.push('login'); }
   close() { this.usable = false; }
   async logout() { this.close(); }
-  async noop() { return true; }
-  async getMailboxLock(folder) { this.mailbox = { path: folder, exists: 3 }; return { release() {} }; }
+  async noop() { commands.push('noop'); return true; }
+  async getMailboxLock(folder) { commands.push('lock'); this.mailbox = { path: folder, exists: 3 }; return { release() {} }; }
   async messageFlagsAdd(uid, flags, options) { return this.store(uid, flags, options, true); }
   async messageFlagsRemove(uid, flags, options) { return this.store(uid, flags, options, false); }
   async store(uid, flags, options, value) {
@@ -42,14 +42,16 @@ class Mailbox extends EventEmitter {
     expect(flags).toEqual(['\\Seen']);
     if (folder === hold) await new Promise(resolve => { releaseHold = resolve; });
     if (folder === failFolder) throw new Error('fake STORE refusal');
-    stores.push({ client: this, uid });
-    if (!unconfirmedUids.has(Number(uid))) serverSeen.set(Number(uid), value);
+    stores.push({ client: this, uid }); commands.push('store');
+    const ignored = ignoredStores.get(Number(uid));
+    if (ignored > 0) ignoredStores.set(Number(uid), ignored - 1);
+    else serverSeen.set(Number(uid), value);
     wire.push([folder, String(uid), value]); events.push(['seen', folder]); return true;
   }
   async fetchOne(uid, projection, options) {
     expect(projection).toEqual({ uid: true, flags: true });
     expect(options).toEqual({ uid: true });
-    confirmations.push({ client: this, uid, folder: this.mailbox.path });
+    confirmations.push({ client: this, uid, folder: this.mailbox.path }); commands.push('uid fetch');
     return { uid: Number(uid), flags: new Set(serverSeen.get(Number(uid)) ? ['\\Seen'] : []) };
   }
   async messageMove(uid, destination, options) {
@@ -126,7 +128,7 @@ afterAll(async () => { await new Promise(resolve => server.close(resolve)); });
 beforeEach(() => {
   vi.clearAllMocks();
   account = { id: `copies-${++serial}`, user_id: 'reader', imap_host: 'imap.example.test', imap_port: 993, imap_tls: true, auth_user: 'reader', auth_pass: 'enc' };
-  wire = []; events = []; serverSeen = new Map(); unconfirmedUids = new Set(); confirmations = []; stores = []; otherAccounts = []; selectionHold = false; releaseSelection = null; hold = null; failFolder = null; selectionError = false; selectionChange = null; releaseHold = null; gtd = true; labels = ['Watch', 'Todo'];
+  wire = []; events = []; serverSeen = new Map(); ignoredStores = new Map(); confirmations = []; stores = []; commands = []; otherAccounts = []; selectionHold = false; releaseSelection = null; hold = null; failFolder = null; selectionError = false; selectionChange = null; releaseHold = null; gtd = true; labels = ['Watch', 'Todo'];
   Object.setPrototypeOf(imapManager, ImapManager.prototype); Object.assign(imapManager, new ImapManager({ clients: new Set() }));
   clearInterval(imapManager._folderStatusTimer);
   const idle = new Mailbox(); idle.mailbox = { path: 'INBOX', exists: 3 }; imapManager.connections.set(account.id, idle);
@@ -147,15 +149,19 @@ describe('NAVER INBOX confirms read state', () => {
   it.each([
     ['single', () => read(A, true)],
     ['bulk', () => bulk([A], true)],
-  ])('does not report a successful %s request if STORE accepted but the flag is missing', async (_path, changeRead) => {
-    unconfirmedUids.add(11);
+  ])('keeps the message unread when both %s STOREs leave the flag missing', async (_path, changeRead) => {
+    ignoredStores.set(11, Infinity);
     const response = await changeRead();
     expect(response.status).toBe(502);
     expect(await response.json()).toMatchObject({ ok: false, code: 'IMAP_READ_UNCONFIRMED' });
     expect(rows[0].is_read).toBe(false);
     expect(serverSeen.has(11)).toBe(false);
-    expect(wire).toEqual([['INBOX', '11', true]]);
-    expect(confirmations).toEqual([{ client: stores[0].client, uid: '11', folder: 'INBOX' }]);
+    expect(wire).toEqual([['INBOX', '11', true], ['INBOX', '11', true]]);
+    expect(confirmations).toEqual([
+      { client: stores[0].client, uid: '11', folder: 'INBOX' },
+      { client: stores[0].client, uid: '11', folder: 'INBOX' },
+    ]);
+    expect(commands).toEqual(['lock', 'noop', 'store', 'uid fetch', 'store', 'uid fetch']);
     expect(ImapFlow).not.toHaveBeenCalled();
   });
 
@@ -168,14 +174,42 @@ describe('NAVER INBOX confirms read state', () => {
       expect(rows[0].is_read).toBe(value);
     }
     expect(confirmations).toEqual(stores.map(store => ({ ...store, folder: 'INBOX' })));
-    expect(confirmations).toHaveLength(2);
+    expect(commands).toEqual(['lock', 'noop', 'store', 'uid fetch', 'lock', 'noop', 'store', 'uid fetch']);
     expect(ImapFlow).not.toHaveBeenCalled();
   });
 
-  it('does not confuse a missing UID with an unflagged message', async () => {
+  it('saves the read when the second STORE succeeds on the existing session', async () => {
+    ignoredStores.set(11, 1);
+    const response = await bulk([A], true);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, updated: [A] });
+    expect(serverSeen.get(11)).toBe(true);
+    expect(rows[0].is_read).toBe(true);
+    expect(stores[1].client).toBe(stores[0].client);
+    expect(confirmations).toEqual(stores.map(store => ({ ...store, folder: 'INBOX' })));
+    expect(commands).toEqual(['lock', 'noop', 'store', 'uid fetch', 'store', 'uid fetch']);
+    expect(ImapFlow).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['missing UID', false],
+    ['wrong UID', { uid: 999, flags: new Set() }],
+    ['invalid flags', { uid: 11, flags: [] }],
+  ])('does not retry for a FETCH response with %s', async (_reason, result) => {
+    ignoredStores.set(11, Infinity);
+    const fetchOne = vi.spyOn(imapManager.connections.get(account.id), 'fetchOne').mockResolvedValue(result);
+    const response = await bulk([A], true);
+    expect(response.status).toBe(502);
+    expect(rows[0].is_read).toBe(false);
+    expect(wire).toEqual([['INBOX', '11', true]]);
+    expect(fetchOne).toHaveBeenCalledTimes(1);
+    expect(ImapFlow).not.toHaveBeenCalled();
+  });
+
+  it('does not retry a failed mark-unread confirmation', async () => {
     rows[0].is_read = true;
     serverSeen.set(11, true);
-    vi.spyOn(imapManager.connections.get(account.id), 'fetchOne').mockResolvedValue(false);
+    ignoredStores.set(11, Infinity);
     const response = await bulk([A], false);
     expect(response.status).toBe(502);
     expect(rows[0].is_read).toBe(true);
@@ -183,14 +217,33 @@ describe('NAVER INBOX confirms read state', () => {
     expect(ImapFlow).not.toHaveBeenCalled();
   });
 
-  it('verifies on the already leased connection and does not retry a negative result', async () => {
+  it('reuses the first lease on the pooled path without a second login or lock', async () => {
     imapManager.connections.delete(account.id);
-    unconfirmedUids.add(11);
+    ignoredStores.set(11, Infinity);
     const response = await bulk([A], true);
     expect(response.status).toBe(502);
-    expect(wire).toEqual([['INBOX', '11', true]]);
-    expect(confirmations).toEqual([{ client: stores[0].client, uid: '11', folder: 'INBOX' }]);
+    expect(stores[1].client).toBe(stores[0].client);
+    expect(confirmations).toEqual(stores.map(store => ({ ...store, folder: 'INBOX' })));
+    expect(commands).toEqual(['login', 'lock', 'store', 'uid fetch', 'store', 'uid fetch']);
     expect(ImapFlow).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not start a retry after the confirmation exceeds the persistent deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = imapManager.connections.get(account.id);
+      vi.spyOn(client, 'fetchOne').mockImplementationOnce(async () => {
+        await new Promise(resolve => setTimeout(resolve, 5100));
+        return { uid: 11, flags: new Set() };
+      });
+      const finished = imapManager.setFlag(account, 11, 'INBOX', '\\Seen', true).catch(error => error);
+      await vi.advanceTimersByTimeAsync(5100);
+      expect(await finished).toHaveProperty('message', 'Persistent flag store timeout (5000ms)');
+      expect(wire).toEqual([['INBOX', '11', true]]);
+      expect(ImapFlow).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps opposite requests ordered through IMAP confirmation and the local write', async () => {
@@ -218,7 +271,7 @@ describe('NAVER INBOX confirms read state', () => {
 
   it('identifies failed IDs and keeps the other confirmed changes in a bulk request', async () => {
     rows = [row(A, 'INBOX', 11), row(B, 'INBOX', 42)];
-    unconfirmedUids.add(42);
+    ignoredStores.set(42, Infinity);
     const response = await bulk([A, B], true);
     expect(response.status).toBe(502);
     expect(await response.json()).toMatchObject({ ok: false, updated: [A], failed: [B] });

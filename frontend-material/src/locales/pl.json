@@ -288,6 +288,7 @@
     "dropToAttach": "Upuść pliki, aby je załączyć"
   },
   "message": {
+    "naverReadUnconfirmed": "Nie udało się zapisać stanu przeczytania w NAVER.",
     "find": {
       "title": "Wyszukiwanie",
       "close": "Zamknij wyszukiwanie",

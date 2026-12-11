@@ -9,6 +9,7 @@ test('an unconfirmed bulk read rejects and reloads the server state after optimi
   const window = new EventTarget();
   window.addEventListener('mailflow:refresh', () => events.push('messages'));
   window.addEventListener('mailflow:counts_refresh', () => events.push('counts'));
+  window.addEventListener('mailflow:read_unconfirmed', () => events.push('read failure'));
 
   try {
     globalThis.window = window;
@@ -24,7 +25,7 @@ test('an unconfirmed bulk read rejects and reloads the server state after optimi
     });
     assert.deepEqual(events, [], 'the caller gets the failure before reloading');
     await new Promise(resolve => setTimeout(resolve, 0));
-    assert.deepEqual(events, ['messages', 'counts']);
+    assert.deepEqual(events, ['messages', 'counts', 'read failure']);
   } finally {
     globalThis.fetch = originalFetch;
     globalThis.window = originalWindow;

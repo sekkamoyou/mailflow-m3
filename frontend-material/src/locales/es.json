@@ -288,6 +288,7 @@
     "dropToAttach": "Suelta los archivos para adjuntarlos"
   },
   "message": {
+    "naverReadUnconfirmed": "No se pudo guardar el estado de lectura en NAVER.",
     "find": {
       "title": "Buscar",
       "close": "Cerrar búsqueda",

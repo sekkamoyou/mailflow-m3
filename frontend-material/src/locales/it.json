@@ -288,6 +288,7 @@
     "dropToAttach": "Rilascia i file per allegarli"
   },
   "message": {
+    "naverReadUnconfirmed": "Non è stato possibile salvare lo stato di lettura su NAVER.",
     "find": {
       "title": "Cerca",
       "close": "Chiudi ricerca",
