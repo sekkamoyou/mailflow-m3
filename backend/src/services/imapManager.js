@@ -7635,6 +7635,16 @@ export class ImapManager {
             // after the pool path's is the inversion described at setFlag.
             await refreshSelectedMailbox(client);
             if (expired) throw new Error('persistent flag store timed out');
+            const selected = client.mailbox;
+            if (verifyRead && value && selected?.uidNext > 0 && Number(uid) >= selected.uidNext) {
+              // NAVER can accept a STORE for a new UID missing from a stale selected INBOX.
+              checkingRead = true;
+              const refreshed = await client.mailboxOpen('INBOX');
+              if (expired || !refreshed || refreshed.readOnly ||
+                  selected.uidValidity !== refreshed.uidValidity || !(Number(uid) < refreshed.uidNext)) {
+                throw new Error('NAVER did not confirm the read flag after reselecting INBOX');
+              }
+            }
             const applied = value
               ? await client.messageFlagsAdd(String(uid), [flag], { uid: true })
               : await client.messageFlagsRemove(String(uid), [flag], { uid: true });

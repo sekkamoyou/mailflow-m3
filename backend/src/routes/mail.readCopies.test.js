@@ -178,6 +178,47 @@ describe('NAVER INBOX confirms read state', () => {
     expect(ImapFlow).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['select finds the new UID', 12, 0n, 200],
+    ['select still has a stale view', 11, 0n, 502],
+    ['select changes UIDVALIDITY', 12, 1n, 502],
+    ['select is read-only', 12, 0n, 502, true],
+  ])('reselects once on the same connection when a new UID is outside the selected view (%s)', async (_case, uidNext, uidValidity, status, readOnly = false) => {
+    const client = imapManager.connections.get(account.id);
+    const lock = client.getMailboxLock.bind(client);
+    vi.spyOn(client, 'getMailboxLock').mockImplementation(async folder => {
+      const held = await lock(folder);
+      Object.assign(client.mailbox, { uidNext: 11, uidValidity: 0n });
+      return held;
+    });
+    client.mailboxOpen = vi.fn(async path => {
+      expect(path).toBe('INBOX');
+      commands.push('select');
+      client.mailbox = { ...client.mailbox, uidNext, uidValidity, readOnly };
+      return client.mailbox;
+    });
+    const store = client.messageFlagsAdd.bind(client);
+    vi.spyOn(client, 'messageFlagsAdd').mockImplementation(async (...args) => {
+      if (client.mailbox.uidNext <= 11) ignoredStores.set(11, Infinity);
+      return store(...args);
+    });
+
+    const response = await read(A, true);
+
+    expect(response.status).toBe(status);
+    if (status === 502) expect(await response.json()).toMatchObject({ code: 'IMAP_READ_UNCONFIRMED' });
+    expect(rows[0].is_read).toBe(status === 200);
+    expect(serverSeen.get(11) ?? false).toBe(status === 200);
+    expect(commands).toEqual(status === 200
+      ? ['lock', 'noop', 'select', 'store', 'uid fetch']
+      : ['lock', 'noop', 'select']);
+    if (status === 200) {
+      expect(stores[0].client).toBe(client);
+      expect(confirmations[0].client).toBe(client);
+    }
+    expect(ImapFlow).not.toHaveBeenCalled();
+  });
+
   it('saves the read when the second STORE succeeds on the existing session', async () => {
     ignoredStores.set(11, 1);
     const response = await bulk([A], true);
