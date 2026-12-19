@@ -5,11 +5,11 @@ import { createSmtpTransport, createStageTracker } from './smtpTransport.js';
 
 // A real nodemailer transport against a small SMTP server on two loopback addresses, which
 // stands for one host with two validated addresses. 127.0.0.1 misbehaves as `mode` says,
-// 127.0.0.2 accepts. What #685 is about: nodemailer reports a connection lost after the
+// ::1 accepts. What #685 is about: nodemailer reports a connection lost after the
 // message data as command 'CONN', the same as one that never connected. Every send now fails
 // over only before MAIL FROM, the untracked path (trackStage false) included; tracking only
 // adds err.smtpStage.
-let server;
+let server, fallback;
 let port;
 let mode;
 let pipelining = false;
@@ -55,17 +55,20 @@ beforeAll(async () => {
       }
     });
   });
-  await new Promise(resolve => server.listen(0, '0.0.0.0', resolve));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   port = server.address().port;
+  // macOS does not route 127.0.0.2 to loopback without a manually configured alias.
+  fallback = createServer(server.listeners('connection')[0]);
+  await new Promise(resolve => fallback.listen(port, '::1', resolve));
 });
-afterAll(() => new Promise(resolve => server.close(resolve)));
+afterAll(() => Promise.all([server, fallback].map(s => new Promise(resolve => s.close(resolve)))));
 beforeEach(() => {
   received = [];
   pipelining = false;
   vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
-const resolved = { host: '127.0.0.1', addresses: ['127.0.0.1', '127.0.0.2'] };
+const resolved = { host: '127.0.0.1', addresses: ['127.0.0.1', '::1'] };
 const message = { from: 'me@example.com', to: 'you@example.com', subject: 'Hi', text: 'Hello' };
 const send = trackStage => createSmtpTransport(resolved, { port, secure: false, ignoreTLS: true }, undefined, { trackStage })
   .sendMail(message).catch(err => err);
@@ -112,7 +115,7 @@ describe('address failover and the SMTP stage', () => {
     mode = 'greeting';
     const result = await send(trackStage);
     expect(result.accepted).toEqual(['you@example.com']);
-    expect(received).toEqual(['127.0.0.2']);
+    expect(received).toEqual(['::1']);
   });
 });
 

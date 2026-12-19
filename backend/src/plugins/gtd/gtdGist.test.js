@@ -153,7 +153,7 @@ describe('queueGistGeneration — write path', () => {
 
     expect(completeText).toHaveBeenCalledWith([
       { role: 'user', content: expect.stringContaining('Subject: S w1') },
-    ], { maxTokens: 120 });
+    ], { maxTokens: 120, purpose: 'summarize' });
     expect(fetch).not.toHaveBeenCalled();
 
     const selectCall = query.mock.calls.find((c) => isBodySelect(c[0]));

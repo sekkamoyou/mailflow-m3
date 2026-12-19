@@ -1,4 +1,5 @@
 import { beforeAll, afterAll, beforeEach, describe, it, expect, vi } from 'vitest';
+vi.mock('./hostValidation.js', () => ({ resolveForConnection: async () => ({ lookup: vi.fn() }) }));
 vi.mock('./db.js', () => ({ query: vi.fn() }));
 vi.mock('web-push', () => ({ default: { setVapidDetails: vi.fn(), sendNotification: vi.fn() } }));
 import { query } from './db.js';
@@ -31,7 +32,7 @@ describe('avatar metadata in device-scoped Web Push payloads', () => {
     expect(JSON.parse(webPush.sendNotification.mock.calls[0][1])).toEqual({ title: 'Mail' });
   });
   it('keeps the high-priority mail in a mixed notification batch from being delayed', async () => {
-    query.mockResolvedValueOnce({ rows: [{ id: 1, push_priorities: { newsletter: 'very-low', automated: 'high' } }] })
+    query.mockResolvedValueOnce({ rows: [{ id: 1, endpoint: 'https://push.example.invalid/1', push_priorities: { newsletter: 'very-low', automated: 'high' } }] })
       .mockResolvedValueOnce({ rows: [{ category: 'newsletter' }, { category: 'automated' }] });
     await sendPushToUser('user-1', { pushMessageIds: [MID] });
     expect(webPush.sendNotification.mock.calls[0][2].urgency).toBe('high');
@@ -39,7 +40,7 @@ describe('avatar metadata in device-scoped Web Push payloads', () => {
   it('still sends if the category lookup fails', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      query.mockResolvedValueOnce({ rows: [{ id: 1 }] }).mockRejectedValueOnce(new Error('database unavailable'));
+      query.mockResolvedValueOnce({ rows: [{ id: 1, endpoint: 'https://push.example.invalid/1' }] }).mockRejectedValueOnce(new Error('database unavailable'));
       await sendPushToUser('user-1', { pushMessageIds: [MID] });
       expect(webPush.sendNotification.mock.calls[0][2].urgency).toBe('high');
     } finally { warn.mockRestore(); }
@@ -62,6 +63,17 @@ describe('avatar metadata in device-scoped Web Push payloads', () => {
       expect(message.messageId).toBe(MID);
       expect(message.url).toBe('/?m=' + MID);expect(message.unreadCount).toBe(3);
     }
+  });
+  it('checks the final UTF-8 size with the signed avatar and never sends partial legacy ids', async () => {
+    const messages = Array.from({ length: 25 }, (_, id) => ({ id: String(id), folder: '受信箱'.repeat(20) }));
+    await sendPushToUser('user-1', { title: '山'.repeat(200), avatarMessageId: MID, messages, messageIds: messages.map(m => m.id) });
+    expect(messages).toHaveLength(25);
+    expect(webPush.sendNotification).toHaveBeenCalledTimes(2);
+    const body = webPush.sendNotification.mock.calls[0][1];
+    expect(JSON.parse(webPush.sendNotification.mock.calls[1][1]).messages).toEqual(JSON.parse(body).messages);
+    expect(Buffer.byteLength(body)).toBeLessThanOrEqual(3000);
+    expect(JSON.parse(body)).toMatchObject({ avatar: expect.any(String), incomplete: true });
+    expect(JSON.parse(body)).not.toHaveProperty('messageIds');
   });
   it('leaves non-mail pushes unchanged and still removes stale subscriptions', async () => {
     webPush.sendNotification.mockRejectedValueOnce({ statusCode: 410 });

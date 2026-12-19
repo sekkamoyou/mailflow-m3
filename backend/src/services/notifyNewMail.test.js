@@ -19,7 +19,7 @@ describe('new mail Web Push', () => {
     await settle();
     expect(query.mock.calls[0][1]).toEqual(['u']);
     expect(sendPushToUser).toHaveBeenCalledWith('u', {
-      title: 'Alice', body: '2 new messages', avatarMessageId: 'm', pushMessageIds: ['old', 'm'], icon: '/icon-512.png', badge: '/badge-96.png', url: '/?m=m', unreadCount: 7,
+      title: 'Alice', body: '2 new messages', avatarMessageId: 'm', pushMessageIds: ['old', 'm'], messageIds: ['old', 'm'], icon: '/icon-512.png', badge: '/badge-96.png', url: '/?m=m', unreadCount: 7,
     });
   });
   it('preserves upstream quick actions for a single-message notification', async () => {

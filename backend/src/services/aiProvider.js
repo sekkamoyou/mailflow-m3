@@ -7,7 +7,10 @@ import { completeCodexText, streamCodexResponses } from './openaiCodexResponses.
 import { getCodexAccess, getCodexStatus } from './openaiCodexAuth.js';
 import { aiEnabledForNewUser, setAiEnabledForNewUser } from './aiNewUsers.js';
 import { createHmac } from 'node:crypto';
-import { MAILER_ID } from './mailerIdentity.js';
+import { readFileSync } from 'node:fs';
+
+const packageMeta = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+const OPENCODE_USER_AGENT = `MailFlow/${(process.env.APP_VERSION || packageMeta.version).replace(/^v[.]?/, '')}`;
 
 export const AI_PROVIDER_API_KEY = 'api-key';
 export const AI_PROVIDER_CHATGPT = 'chatgpt';
@@ -401,7 +404,7 @@ export function createAiProvider({
     headers['Content-Type'] = 'application/json';
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
     if (config.apiKeyConfig.baseUrl === OPENCODE_GO_BASE_URL) {
-      headers['User-Agent'] = MAILER_ID.replace(' ', '/');
+      headers['User-Agent'] = OPENCODE_USER_AGENT;
       // Keep routing stable across follow-ups without exposing user IDs or email text.
       headers['x-opencode-session'] = createHmac('sha256', apiKey || 'mailflow')
         .update(JSON.stringify([userId || '', messages.find(message => message.role === 'user')?.content || '']))
