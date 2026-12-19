@@ -41,16 +41,51 @@ async function notificationIcon(avatar) {
 const labels = new URL(self.location.href || `${self.location.origin}/sw.js`).searchParams;
 const workerBuild = 'dev';
 
-self.addEventListener('message', (event) => {
-  if (event.data?.type === 'mailflow_worker_version') {
-    event.ports[0]?.postMessage({ build: workerBuild });
-  }
-});
-
 const MESSAGE_ACTIONS = [
   { action: 'read', title: labels.get('read') || 'Mark as read' },
   { action: 'archive', title: labels.get('archive') || 'Archive' },
 ];
+
+const NEW_MAIL_TAG = 'mailflow-new-mail';
+const NOTIFICATION_ICON = '/icon-512.png';
+const NOTIFICATION_BADGE = '/badge-96.png';
+// The messages one card stands for (#865): those it announced, and those of the cards it replaced,
+// since a new push replaces the card. Capped, oldest dropped first.
+const MAX_PENDING = 50;
+
+function isPendingMessage(m) {
+  return !!m && typeof m.id === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(m.id)
+    && typeof m.folder === 'string' && m.folder.length > 0 && m.folder.length <= 1000;
+}
+
+function mergePending(older, newer) {
+  const byId = new Map();
+  for (const m of [...(older || []), ...(newer || [])]) {
+    if (!isPendingMessage(m)) continue;
+    byId.delete(m.id);
+    byId.set(m.id, { id: m.id, folder: m.folder });
+  }
+  return [...byId.values()];
+}
+
+function currentNewMailCards() {
+  try {
+    if (typeof self.registration.getNotifications !== 'function') return Promise.resolve([]);
+    return Promise.resolve(self.registration.getNotifications({ tag: NEW_MAIL_TAG })).catch(() => []);
+  } catch (_) {
+    return Promise.resolve([]);
+  }
+}
+
+function setBadge(unreadCount) {
+  try {
+    if (!self.navigator || !('setAppBadge' in self.navigator) || unreadCount == null) return Promise.resolve();
+    const p = unreadCount > 0 ? self.navigator.setAppBadge(unreadCount) : self.navigator.clearAppBadge();
+    return p && typeof p.then === 'function' ? p.catch(() => {}) : Promise.resolve();
+  } catch (_) {
+    return Promise.resolve();
+  }
+}
 
 self.addEventListener('push', (event) => {
   if (!event.data) return;
@@ -76,12 +111,15 @@ self.addEventListener('push', (event) => {
     messageId,            // only for a push about one message: enables the action buttons
     messageIds,           // complete membership of a grouped notification, when provided
     unreadCount,          // intentionally no default — undefined means "don't touch badge"
+    messages,             // [{ id, folder }] announced, for taking the card down once dealt with
   } = data;
 
   event.waitUntil(
-    self.clients
-      .matchAll({ type: 'window', includeUncontrolled: true })
-      .then(clients => {
+    Promise.all([
+      self.clients.matchAll({ type: 'window', includeUncontrolled: true }),
+      currentNewMailCards(),
+    ])
+      .then(([clients, cards]) => {
         const promises = [];
 
         // Update the home screen badge (iOS 17.4+, Android Chrome PWA).
@@ -89,14 +127,16 @@ self.addEventListener('push', (event) => {
         // means the backend couldn't determine the count and should not clear it.
         // Uses self.navigator — bare `navigator` is not reliably exposed in iOS
         // Safari service worker scope.
-        try {
-          if (self.navigator && 'setAppBadge' in self.navigator && unreadCount != null) {
-            const p = unreadCount > 0
-              ? self.navigator.setAppBadge(unreadCount)
-              : self.navigator.clearAppBadge();
-            if (p && typeof p.then === 'function') promises.push(p.catch(() => {}));
-          }
-        } catch { /* A badge failure must not block the notification. */ }
+        promises.push(setBadge(unreadCount));
+
+        const replaced = cards.flatMap((card) => card.data?.messages || []);
+        const announced = Array.isArray(messages) ? messages : [];
+        const pending = mergePending(replaced, announced);
+        // A clipped batch can never prove all of its mail was dealt with. Carry that
+        // uncertainty across replacements, including the local history cap.
+        const incomplete = data.incomplete || cards.some(card => card.data?.incomplete)
+          || pending.length > MAX_PENDING || !announced.every(isPendingMessage)
+          || (replaced.length > 0 && !announced.length);
 
         // iOS/WebKit requires showNotification() to be called for every push event.
         // Skipping it — even when a client is focused — causes WebKit to log a
@@ -104,18 +144,24 @@ self.addEventListener('push', (event) => {
         // The in-app WebSocket toast still fires independently via the open client.
         const ua = self.navigator?.userAgent || '';
         const reportReceipt = /Android.*Chrome\//.test(ua) && !/SamsungBrowser|EdgA|OPR|; wv/.test(ua);
-        const ids = messageId ? [messageId] : messageIds;
-        const notificationId = reportReceipt && ids?.length ? crypto.randomUUID() : undefined;
+        const ids = pending.length ? pending.map(m => m.id) : messageId ? [messageId] : messageIds;
+        const notificationId = reportReceipt && !incomplete && ids?.length && ids.length <= 25
+          ? crypto.randomUUID() : undefined;
         promises.push(
           notificationIcon(avatar).then(resolvedIcon => self.registration.showNotification(title, {
             body,
             ...(resolvedIcon ? { icon: resolvedIcon } : {}),
             badge: appImage(badge, '/badge-96.png'),
-            data:  { url, messageId, messageIds, ...(notificationId ? { notificationId } : {}) },
+            data: {
+              url, messageId, messageIds,
+              ...(pending.length ? { messages: pending.slice(-MAX_PENDING) } : {}),
+              ...(incomplete ? { incomplete: true } : {}),
+              ...(notificationId ? { notificationId } : {}),
+            },
             ...(messageId ? { actions: MESSAGE_ACTIONS } : {}),
             // Replace any existing MailFlow notification so rapid arrivals
             // don't stack unboundedly in the notification center.
-            tag:      'mailflow-new-mail',
+            tag:      NEW_MAIL_TAG,
             renotify: true,
           })).then(() => {
             if (notificationId) return reportMailNotification(notificationId, ids);
@@ -128,6 +174,38 @@ self.addEventListener('push', (event) => {
         return Promise.all(promises);
       })
   );
+});
+
+// Take down a new-mail card once all its messages were dealt with (#865): read, archived, moved or
+// deleted, here or on another device. The app asks whenever it opens, comes back to the foreground,
+// or its unread count moves. A card from before messages were sent is left alone.
+//
+// A card with only some of its messages dealt with stays as it is. Rewriting it would mean showing
+// it again, and iOS cannot do that quietly: WebKit gives every showNotification its own id, ignores
+// the tag, and silent only drops the sound, so each rewrite was a new banner beside the old card,
+// and the next recheck rewrote both. Only a push may show a card.
+async function reconcileCard(card) {
+  const pending = card.data?.messages;
+  if (card.data?.incomplete || !Array.isArray(pending) || !pending.length || !pending.every(isPendingMessage)) return;
+  try {
+    const res = await apiRequest('POST', '/api/mail/messages/still-new', { messages: pending });
+    if (!res.ok) return;
+    const result = await res.json();
+    if (!Array.isArray(result?.messages)) return;
+    if (!result.messages.length) card.close();
+    await setBadge(result.unreadCount);
+  } catch { /* Signed out, locked or offline: leave the card as it is. */ }
+}
+
+self.addEventListener('message', (event) => {
+  if (event.data?.type === 'mailflow_worker_version') {
+    event.ports[0]?.postMessage({ build: workerBuild });
+    return;
+  }
+  if (event.data?.type !== 'mailflow_reconcile_notifications') return;
+  // Only MailFlow's own pages: a message from anywhere else is ignored.
+  if (event.origin && event.origin !== self.location.origin) return;
+  event.waitUntil(currentNewMailCards().then(cards => Promise.all(cards.map(reconcileCard))));
 });
 
 // Persist a deep-link target in IndexedDB so the page can consume it on focus or
@@ -210,7 +288,13 @@ async function dismissFromReadPush(readMessageIds) {
   const read = new Set(readMessageIds);
   const notifications = await self.registration.getNotifications({ tag: 'mailflow-new-mail' });
   await Promise.all(notifications.map(async (notification) => {
-    const { messageId, messageIds } = notification.data || {};
+    const { messageId, messageIds, messages, incomplete } = notification.data || {};
+    if (incomplete) return;
+    if (Array.isArray(messages)) {
+      if (messages.some(m => read.has(m.id))) await reconcileCard(notification);
+      return;
+    }
+    // Cards created by an older worker only have ids.
     const members = messageId ? [messageId] : messageIds;
     if (!Array.isArray(members) || !members.length || !members.every(id => typeof id === 'string' && id)) return;
     if (!members.some(id => read.has(id))) return;

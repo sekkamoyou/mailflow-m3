@@ -6,6 +6,7 @@ import { copyToClipboard } from '../utils/clipboard.js';
 import { useStore } from '../store/index.js';
 import { useUiScale } from '../hooks/useUiScale.js';
 import { generateReport } from '../utils/diagnostics.js';
+import { saveBlob } from '../utils/saveFile.js';
 
 // Sanitized diagnostics report: generate, preview (so the user can see exactly
 // what will be shared), then download or copy. Nothing is sent automatically.
@@ -27,15 +28,8 @@ export default function DiagnosticsReportModal({ onClose }) {
   }, []);
 
   const download = () => {
-    const blob = new Blob([state.json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `mailflow-diagnostics-${state.report?.meta?.reportId || 'report'}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    saveBlob(new Blob([state.json], { type: 'application/json' }),
+      `mailflow-diagnostics-${state.report?.meta?.reportId || 'report'}.json`);
   };
 
   const copy = async () => {

@@ -20,6 +20,7 @@ import { PluginSlot } from '../plugins/PluginSlot.jsx';
 // skipped either way, so a set naming 'snooze' is inert on a surface with no snooze.
 
 import { DEFAULT_HOVER_ACTIONS } from '../utils/hoverActions.js';
+import { isStarredRow } from '../utils/listSort.js';
 export { HOVER_ACTION_KEYS, DEFAULT_HOVER_ACTIONS } from '../utils/hoverActions.js';
 
 export default function RowHoverActions({ message, isRead, background, deleteTitleKey = 'common.delete', onMarkRead, onStar, onArchive, onSnooze, onDelete, onMove, actions = DEFAULT_HOVER_ACTIONS, rowActionCtx }) {
@@ -40,8 +41,8 @@ export default function RowHoverActions({ message, isRead, background, deleteTit
       </ActionBtn>
     ),
     star: onStar && (
-      <ActionBtn key="star" title={message.is_starred ? t('contextMenu.unstar') : t('contextMenu.star')} pressed={Boolean(message.is_starred)} onClick={e => onStar(e, message)}>
-        <StarIcon filled={message.is_starred} />
+      <ActionBtn key="star" title={isStarredRow(message) ? t('contextMenu.unstar') : t('contextMenu.star')} pressed={Boolean(isStarredRow(message))} onClick={e => onStar(e, message)}>
+        <StarIcon filled={isStarredRow(message)} />
       </ActionBtn>
     ),
     archive: onArchive && (

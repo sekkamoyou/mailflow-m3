@@ -151,9 +151,9 @@ export function ActionBtn({
 // item on open; Arrow Up and Down move between the items, wrapping, and Home and End go to the ends;
 // Escape, a click outside or picking an item closes it and puts focus back on the button; Tab
 // closes it and lets focus move on. `children(choose)`: choose(run) closes, refocuses, then runs.
-function MenuPopup({ triggerRef, onClose, align = 'start', minWidth = 150, children }) {
+export function MenuPopup({ triggerRef, onClose, align = 'start', minWidth = 150, children }) {
   const menuRef = useRef(null);
-  const items = () => [...(menuRef.current?.querySelectorAll('[role="menuitem"], [role="menuitemcheckbox"]') || [])];
+  const items = () => [...(menuRef.current?.querySelectorAll('[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]') || [])];
   const scale = useUiScale();
   const isMobile = useMobile();
   useLayoutEffect(() => {
@@ -223,7 +223,7 @@ function MenuPopup({ triggerRef, onClose, align = 'start', minWidth = 150, child
         {children(choose)}
       </div>
     </div>
-  </>, triggerRef.current.ownerDocument.body);
+  </>, triggerRef.current.closest('[aria-modal="true"]') || triggerRef.current.ownerDocument.body);
 }
 
 const menuItemStyle = (extra = {}) => ({

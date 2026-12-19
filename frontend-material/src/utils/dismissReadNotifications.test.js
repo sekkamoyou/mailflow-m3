@@ -105,3 +105,13 @@ test('mark all read reconciles only server-confirmed read notifications', async 
   await api.markAllRead('account', 'INBOX'); await tick();
   assert.equal(one.closed, true); assert.equal(other.closed, false);
 });
+
+test('a confirmed read cannot hide an incomplete group or the other mail a replaced card covers', async () => {
+  const clipped = notice('new'), merged = notice('new');
+  clipped.data.incomplete = true;
+  merged.data.messages = [{ id: 'old', folder: 'INBOX' }, { id: 'new', folder: 'INBOX' }];
+  registration([clipped, merged]);
+  await dismissReadNotifications(['new'], async () => ({ is_read: false }), { confirmed: true });
+  assert.equal(clipped.closed, false);
+  assert.equal(merged.closed, false);
+});

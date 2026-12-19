@@ -13,6 +13,12 @@ import { SOCKET_CAUGHT_UP_EVENT } from '../utils/resumeRefresh.js';
 import { dismissReadNotifications } from '../utils/dismissReadNotifications.js';
 import { pendingMarkReadMap } from '../utils/pendingReads.js';
 import { PENDING_COUNT_MS } from '../utils/countSnapshots.js';
+import { isRoleView, roleViewShowsFolder } from '../utils/roleViews.js';
+import { requestNotificationReconcile } from '../utils/notificationReconcile.js';
+
+const NOTIFICATION_RECONCILE_EVENTS = new Set([
+  'message_flags', 'flags_synced', 'folder_updated', 'folder_counts', 'folder_emptied', 'sync_complete',
+]);
 
 function _applyServerCounts(counts) {
   useStore.getState().setUnreadCounts(counts);
@@ -148,6 +154,10 @@ export function useWebSocket() {
   }, []);
 
   const handleMessage = useCallback((data) => {
+    // Mail read, moved or deleted here or on another device: a new-mail notification standing for
+    // it may need to come down (#865). Not only when the unread total moves, which a read and an
+    // arrival at once leave unchanged.
+    if (NOTIFICATION_RECONCILE_EVENTS.has(data.type)) requestNotificationReconcile();
     switch (data.type) {
       case 'material_appearance_updated':
         useStore.getState().refreshAppearance();
@@ -201,7 +211,10 @@ export function useWebSocket() {
           const isRelevant =
             (store.selectedAccountId === null && accountAffectsUnifiedInbox(store.accounts, accountId)) ||
             store.selectedAccountId === accountId;
-          const folderVisible = store.selectedFolder === (folder || 'INBOX');
+          // A Sent, Drafts or Archive view across accounts (#856) shows each account's own folder.
+          const folderVisible = store.selectedAccountId === null && isRoleView(store.selectedFolder)
+            ? roleViewShowsFolder(store.roleViewFolders, accountId, folder || 'INBOX')
+            : store.selectedFolder === (folder || 'INBOX');
 
           if (isRelevant && folderVisible) {
             window.dispatchEvent(new CustomEvent('mailflow:refresh'));

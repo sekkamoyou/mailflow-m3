@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 import { REPAIR_FLAG, signInResultNotice, trustedWrongAccount } from '../utils/accountErrors.js';
 import InboxReplyDraftObserver from './InboxReplyDraftObserver.js';
 import { useStore } from '../store/index.js';
+import { requestNotificationReconcile } from '../utils/notificationReconcile.js';
 import { api, setPageClosing } from '../utils/api.js';
 import { flushUndoables } from '../utils/undoableAction.js';
 import { PUSH_RECEIVED_EVENT, useWebSocket } from '../hooks/useWebSocket.js';
@@ -547,6 +548,15 @@ export default function MailApp() {
     }
     window.mailflowNative?.badges?.setUnreadCount?.(total).catch(() => {});
   }, [unreadCounts, selectedAccountId, showAppBadge, showFaviconBadge]);
+
+  // A new-mail notification whose messages were dealt with comes down (#865): asked when the app
+  // shows and whenever the unread count moves, which a read, archive or delete anywhere does.
+  useEffect(() => { requestNotificationReconcile(); }, [unreadCounts.total]);
+  useEffect(() => {
+    const onVisible = () => { if (document.visibilityState === 'visible') requestNotificationReconcile(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, []);
 
   // ── Global keyboard shortcut listener ──────────────────────────────────────
   // Uses refs for composing/showAdmin so the listener doesn't need to

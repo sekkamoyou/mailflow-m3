@@ -8,7 +8,7 @@ import { useModalFocus } from '../material/useModalFocus.js';
 
 export default function LockScreen() {
   const { t } = useTranslation();
-  const { user, setLocked, loadPreferences, signOut } = useStore();
+  const { user, setLocked, loadPreferences, signOut, restoreLockedCompose } = useStore();
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [unlocking, setUnlocking] = useState(false);
@@ -29,6 +29,14 @@ export default function LockScreen() {
     setError('');
     try {
       await api.unlock(pin);
+      // The composer open at lock time is fetched back first. That request also confirms the
+      // unlock with the server: if it is still refused, the unlock answer was not genuine.
+      const restored = await restoreLockedCompose();
+      if (restored === 'locked' || restored === 'retry') {
+        setError(t(restored === 'locked' ? 'lockScreen.wrongPin' : 'lockScreen.unlockRetry'));
+        setPin('');
+        return;
+      }
       setLocked(false);
       // A locked cold-load skips loadPreferences (the API was 423'd); load server-only
       // settings now so they apply for the rest of the session (#235).

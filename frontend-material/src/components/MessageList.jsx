@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import MailboxToolbar from '../material/MailboxToolbar.jsx';
 import { useMenuFocus } from '../material/useMenuFocus.js';
 import { spamFolderPaths, selectionSpamAction } from '../utils/spamFolders.js';
+import { loadAccountFolders } from '../hooks/useAccountFolders.js';
 import { descaleCss } from '../utils/uiScaleCss.js';
 import { MaterialProgress } from '../material/controls.jsx';
 import MaterialDialog from '../material/MaterialDialog.jsx';
@@ -17,7 +18,7 @@ import { useStore, selectSelectedMessageMid, selectSelectedMessageAccountId } fr
 import { api } from '../utils/api.js';
 import { LAYOUTS } from '../layouts.js';
 import { senderColor } from '../themes.js';
-import { useMobile } from '../hooks/useMobile.js';
+import { useMobile, useCoarsePointer } from '../hooks/useMobile.js';
 import { isAccountInUnifiedInbox } from '../utils/unifiedInbox.js';
 import { shouldSyncFolder, folderSyncKey } from '../utils/folderSync.js';
 import { resolveThreadMessages } from '../utils/threadActions.js';
@@ -25,23 +26,25 @@ import { keepDraftsApart } from '../utils/conversationActions.js';
 import { unreadDeltaByAccount } from '../utils/countSnapshots.js';
 import { splitDraftSignature } from '../utils/draftSignature.js';
 import { draftAttachmentFields } from '../utils/openSavedDraft.js';
-import { useSwipeRow } from '../hooks/useSwipeRow.js';
+import { useSwipeRow, isTouchContextMenu } from '../hooks/useSwipeRow.js';
 import { useHoverPrefetch, useVisiblePreviews } from '../hooks/useHoverPrefetch.js';
 import ContextMenu from './ContextMenu.jsx';
 import RowHoverActions from './RowHoverActions.jsx';
 import { StarIcon } from './MessageActions.jsx';
 import ScheduledList from './ScheduledList.jsx';
 import { SCHEDULED_VIEW } from '../utils/scheduledCompose.js';
-import { applyListOrder, isSortableList, listOrderFor } from '../utils/listSort.js';
+import { applyListOrder, isSortableList, isStarredRow, listOrderFor } from '../utils/listSort.js';
 import ListSortSettings, { listOrderLabel } from '../material/ListSortSettings.jsx';
 import { useListFirst } from '../hooks/useListFirst.js';
 import GtdTabList from './GtdTabList.jsx';
 import { useUiScale, descale } from '../hooks/useUiScale.js';
+import { pickerKeyDown } from '../utils/pickerKeys.js';
 import {
   gtdActiveForContext, buildGtdDisplaySections, GTD_COLORS, GTD_CHIP_BG, sectionBadge, isSelectedRow,
 } from '../utils/gtd.js';
 import { formatDate, formatDateTime, formatSnoozeUntil } from '../utils/formatDate.js';
 import { SNOOZED_FOLDER, unsnooze, changeSnooze, refreshCounts } from '../utils/snoozeActions.js';
+import { isRoleView, listFolderScope, ROLE_VIEW_LABELS } from '../utils/roleViews.js';
 import { isThreadedList, listRowKey, uniqueListRows } from '../utils/listRows.js';
 import { advanceSelectionAfterRemoval, registerRowOpener } from '../utils/listSelection.js';
 import { pickMessageReplyAlias, resolveReplyRecipients, openReplyFromMessage, openForwardFromMessage, openForwardAsAttachmentFromMessage } from '../utils/composeFromMessage.js';
@@ -108,6 +111,7 @@ const SWIPE_ACTIONS = {
   markRead: { color: 'var(--accent)' },
   reply: { color: 'var(--green, #22c55e)' },
   replyAll: { color: '#3b82f6' },
+  snooze: { color: '#8b5cf6' },
   disabled: { color: 'transparent' },
 };
 
@@ -115,14 +119,16 @@ function getSwipeActionView(action, message, t, unreadCount = null) {
   const unread = unreadCount != null ? unreadCount > 0 : !message.is_read;
   if (action === 'archive') return { label: t('message.archive'), color: SWIPE_ACTIONS.archive.color, icon: 'archive' };
   if (action === 'delete') return { label: t('contextMenu.delete'), color: SWIPE_ACTIONS.delete.color, icon: 'delete' };
-  if (action === 'star') return { label: message.is_starred ? t('messageList.swipeUnstar') : t('messageList.swipeStar'), color: SWIPE_ACTIONS.star.color, icon: 'star' };
+  if (action === 'star') return { label: isStarredRow(message) ? t('messageList.swipeUnstar') : t('messageList.swipeStar'), color: SWIPE_ACTIONS.star.color, icon: 'star' };
   if (action === 'markRead') return { label: unread ? t('contextMenu.markRead') : t('contextMenu.markUnread'), color: SWIPE_ACTIONS.markRead.color, icon: unread ? 'unread' : 'read' };
   if (action === 'reply') return { label: t('message.reply'), color: SWIPE_ACTIONS.reply.color, icon: 'reply' };
   if (action === 'replyAll') return { label: t('message.replyAll'), color: SWIPE_ACTIONS.replyAll.color, icon: 'replyAll' };
+  if (action === 'snooze') return { label: t('contextMenu.snooze.label'), color: SWIPE_ACTIONS.snooze.color, icon: 'snooze' };
   return null;
 }
 
 function SwipeActionSvg({ icon, fill = 'none' }) {
+  if (icon === 'snooze') return <MaterialIcon name="schedule" />;
   if (icon === 'delete') return <MaterialIcon name="delete" />;
   if (icon === 'star') return <MaterialIcon name="star" style={{ fontVariationSettings: `'FILL' ${fill === 'none' ? 0 : 1}` }} />;
   if (icon === 'markRead') return <MaterialIcon name="drafts" />;
@@ -201,7 +207,7 @@ function MailboxList({ searchHost }) {
     markReadBehavior, markReadDelay,
     searchAllFolders, setSearchAllFolders,
     activeGtdTab, setActiveGtdTab, gtdSections, enabledPlugins,
-    openMessageWindow, setFolders,
+    openMessageWindow, setFolders, roleViewFolders, setRoleViewFolders,
   } = useStore();
   // GTD's UI surfaces (pills, rail, per-row "done") gate on the GTD plugin being activated for the
   // user, on top of each account's gtd_enabled — deactivating hides them entirely.
@@ -212,6 +218,10 @@ function MailboxList({ searchHost }) {
   const selectedAcct = useStore(selectSelectedMessageAccountId);
 
   const isMobile = useMobile();
+  // Touch rows (#873): swipe actions and long-press selection instead of drag-and-drop. Phones
+  // get them through isMobile; a tablet at desktop width gets them through its touch pointer.
+  const coarsePointer = useCoarsePointer();
+  const touchRows = isMobile || coarsePointer;
   // Auto-spam explain modal target (opened from the badge on a row).
   const [spamExplainMessageId, setSpamExplainMessageId] = useState(null);
   const isUnified = selectedAccountId === null;
@@ -221,6 +231,19 @@ function MailboxList({ searchHost }) {
   // on every new object.
   const listOrderKey = useStore(s => JSON.stringify(listOrderFor(s.listSort, selectedAccountId, selectedFolder)));
   const listOrder = useMemo(() => JSON.parse(listOrderKey), [listOrderKey]);
+  // Sent, Drafts or Archive across All Inboxes' accounts (#856, utils/roleViews.js).
+  const isRoleViewList = isUnified && isRoleView(selectedFolder);
+  // The folder the list's actions take copies from: a path, or in a role view a test, each
+  // account's folder being its own (utils/roleViews.js listFolderScope).
+  const listFolder = useMemo(
+    () => listFolderScope({ selectedAccountId, selectedFolder, roleViewFolders }),
+    [selectedAccountId, selectedFolder, roleViewFolders],
+  );
+  // The guard that hides a conversation row while an action takes it, matched to the row as
+  // applyDeleteGuard reads it: in a role view by the row's own folder and account.
+  const threadGuardKey = useCallback((threadId, row) => (isRoleViewList
+    ? threadDeleteGuardKey(threadId, row?.folder, row?.account_id)
+    : threadDeleteGuardKey(threadId, listFolder, selectedAccountId)), [isRoleViewList, listFolder, selectedAccountId]);
   // The Snoozed view lists single messages, each with when it comes back, and the server never
   // groups it; drawn as conversation rows it showed unread mail as read and repeated row keys.
   const threadedView = threadedSetting && !isSnoozedView;
@@ -307,6 +330,13 @@ function MailboxList({ searchHost }) {
   const closeMobileSearch = () => {
     setMobileSearchOpen(false);
     if (window.history.state?.mailflow === 'search') window.history.back();
+  };
+  // Escape hands the keyboard back to the app (#866): the search keeps its query and results, so
+  // j and k move through them. Kept from the list's own Escape, which would clear a selection.
+  const leaveSearchOnEscape = (e) => {
+    if (e.key !== 'Escape') return;
+    e.stopPropagation();
+    e.currentTarget.blur();
   };
   const pendingDeleteTimers = useRef(new Map()); // id/thread key -> pending delete metadata
   const recentMessageOpenUntilRef = useRef(0);
@@ -559,19 +589,33 @@ function MailboxList({ searchHost }) {
             // whatever backfill left behind: mail sent from another client, messages filed
             // from a phone, anything a server-side rule moved. Requiring the folder to be
             // empty meant it went stale permanently the moment it held one message.
-            const syncKey = folderSyncKey(selectedAccountId, selectedFolder);
-            if (shouldSyncFolder({
-              accountId: selectedAccountId,
-              folder: selectedFolder,
-              lastSyncedAt: folderSyncedAtRef.current.get(syncKey),
-            })) {
+            // A Sent, Drafts or Archive view across accounts (#856) pulls each account's folder
+            // the list came from, each on its own interval, as if it were opened on its own.
+            if (!selectedAccountId && isRoleView(selectedFolder)) {
+              setRoleViewFolders(data.roleFolders ?? []);
+              // The header counts are these folders' (folders[accountId]), and the sidebar loads
+              // an account's folder list only when it is expanded: load the ones not loaded yet.
+              const loaded = useStore.getState().folders;
+              new Set((data.roleFolders ?? []).map(f => f.accountId)).forEach((accountId) => {
+                if (!loaded[accountId]) api.getFolders(accountId).then(list => setFolders(accountId, list)).catch(() => {});
+              });
+            }
+            const toSync = (selectedAccountId || !isRoleView(selectedFolder)
+              ? [{ accountId: selectedAccountId, path: selectedFolder }]
+              : data.roleFolders ?? []
+            ).filter(({ accountId, path }) => shouldSyncFolder({
+              accountId,
+              folder: path,
+              lastSyncedAt: folderSyncedAtRef.current.get(folderSyncKey(accountId, path)),
+            }));
+            if (toSync.length) {
               // Stamped before the request rather than after: the sync broadcasts
               // sync_complete, which becomes mailflow:refresh, which re-runs this effect.
               // Stamping late would let that second pass start another sync, and so on.
-              folderSyncedAtRef.current.set(syncKey, Date.now());
+              for (const { accountId, path } of toSync) folderSyncedAtRef.current.set(folderSyncKey(accountId, path), Date.now());
               setFolderSyncing(true);
-              api.syncFolder(selectedAccountId, selectedFolder)
-                .catch(err => console.error('syncFolder failed:', err.message))
+              Promise.allSettled(toSync.map(({ accountId, path }) => api.syncFolder(accountId, path)
+                .catch(err => console.error('syncFolder failed:', err.message))))
                 .finally(() => { if (!cancelled) setFolderSyncing(false); });
             } else {
               setFolderSyncing(false);
@@ -587,7 +631,7 @@ function MailboxList({ searchHost }) {
     };
     run();
     return () => { cancelled = true; };
-  }, [selectedAccountId, selectedFolder, unreadOnly, activeCategory, pageSize, scrollMode, accountsReady, unifiedInboxAccountKey, messagesRefreshToken, threadedView, listOrder, categorizationEnabled, selectedAccount?.categorization_enabled, applyReadGuard, setHasMoreMessages, setLoadingMessages, setMessages, setMessagesOffset, setMessagesTotal]);
+  }, [selectedAccountId, selectedFolder, unreadOnly, activeCategory, pageSize, scrollMode, accountsReady, unifiedInboxAccountKey, messagesRefreshToken, threadedView, listOrder, categorizationEnabled, selectedAccount?.categorization_enabled, applyReadGuard, setHasMoreMessages, setLoadingMessages, setMessages, setMessagesOffset, setMessagesTotal, setRoleViewFolders, setFolders]);
 
   // Load next page (called by scroll or button)
   const loadMore = useCallback(async () => {
@@ -1135,22 +1179,41 @@ function MailboxList({ searchHost }) {
     }
 
     const isThreadRow = isThreadListRow(message);
-    updateMessage(message.id, { is_starred: starred });
+    // The action takes every message of a conversation, so unstarring leaves none of the others
+    // starred either (#903). A failure puts the row back as it was.
+    const before = { is_starred: Boolean(message.is_starred), others_starred: Boolean(message.others_starred) };
+    updateMessage(message.id, isThreadRow && !starred ? { is_starred: false, others_starred: false } : { is_starred: starred });
     if (isThreadRow) setCachedThreadStarred(message, starred);
 
     try {
       await Promise.all(actionMessages.map(msg => api.markStarred(msg.id, starred)));
     } catch (err) {
       console.error('markStarred failed:', err.message);
-      updateMessage(message.id, { is_starred: !starred });
+      updateMessage(message.id, isThreadRow ? before : { is_starred: before.is_starred });
       if (isThreadRow) setCachedThreadStarred(message, !starred);
     }
   }, [resolveMessagesForThreadAction, isThreadListRow, updateMessage, setCachedThreadStarred]);
 
+  // A conversation row is starred when any of its messages is (isStarredRow): its star unstars
+  // the lot, as the filled star it shows says it will (#903).
   const handleStar = (e, message) => {
     e.stopPropagation();
-    setMessagesStarredState(message, !message.is_starred);
+    setMessagesStarredState(message, !isStarredRow(message));
   };
+
+  // The star of one message in an expanded conversation: that message alone, as the reading
+  // pane's star does. The store works out from it whether the row is still starred.
+  const handleStarThreadMessage = useCallback(async (e, msg) => {
+    e.stopPropagation();
+    const starred = !msg.is_starred;
+    updateMessage(msg.id, { is_starred: starred });
+    try {
+      await api.markStarred(msg.id, starred);
+    } catch (err) {
+      console.error('markStarred failed:', err.message);
+      updateMessage(msg.id, { is_starred: !starred });
+    }
+  }, [updateMessage]);
 
   // Undo-able delete: optimistically remove, delay the API call by 4.5s so user can undo
   const scheduleDelete = useCallback(async (message) => {
@@ -1423,10 +1486,7 @@ function MailboxList({ searchHost }) {
     if (!archiveMessage) return;
     const threadRow = isThreadListRow(message);
     const threadId = message.thread_id || message.id;
-    const activeFolder = selectedAccountId ? selectedFolder : 'INBOX';
-    const threadGuard = threadRow
-      ? threadDeleteGuardKey(threadId, activeFolder, selectedAccountId)
-      : null;
+    const threadGuard = threadRow ? threadGuardKey(threadId, message) : null;
     const guards = [message.id, threadGuard].filter(Boolean);
     const viewKey = archiveViewKeyRef.current;
 
@@ -1460,13 +1520,13 @@ function MailboxList({ searchHost }) {
       onUndo: archiveAction.undo,
     });
   }, [
-    isThreadListRow, selectedAccountId, selectedFolder, expandedThreadId,
+    isThreadListRow, threadGuardKey, expandedThreadId,
     removeMessage, setExpandedThreadId, decrementUnread, incrementUnread,
     addNotification, t, resolveMessagesForThreadAction,
   ]);
 
   const handleSwipeStar = useCallback((message) => {
-    setMessagesStarredState(message, !message.is_starred);
+    setMessagesStarredState(message, !isStarredRow(message));
   }, [setMessagesStarredState]);
 
   const handleSwipeReply = useCallback((message, replyAll = false) => {
@@ -1515,6 +1575,11 @@ function MailboxList({ searchHost }) {
         break;
       case 'replyAll':
         handleSwipeReply(message, true);
+        break;
+      case 'snooze':
+        // The row's Snooze picker, as its menu opens it (#840): a time chosen snoozes the row,
+        // dismissing it leaves the row where it was. On a phone the menu places itself.
+        setContextMenu({ x: window.innerWidth / 2, y: window.innerHeight / 2, message, defaultSnoozeView: true });
         break;
       default:
         break;
@@ -1823,13 +1888,13 @@ function MailboxList({ searchHost }) {
   }, []);
 
   const handleBulkArchive = useCallback((ids, msgs) => {
-    const activeFolder = selectedAccountId ? selectedFolder : 'INBOX';
+    const activeFolder = listFolder;
     const threadGuardsByRow = new Map(
       msgs
         .filter(message => isThreadListRow(message))
         .map(message => [
           message.id,
-          threadDeleteGuardKey(message.thread_id || message.id, activeFolder, selectedAccountId),
+          threadGuardKey(message.thread_id || message.id, message),
         ])
         .filter(([, guard]) => Boolean(guard)),
     );
@@ -1947,7 +2012,7 @@ function MailboxList({ searchHost }) {
       onUndo: archiveAction.undo,
     });
   }, [
-    selectedAccountId, selectedFolder, isThreadListRow, resolveMessagesForThreadAction,
+    selectedAccountId, listFolder, threadGuardKey, isThreadListRow, resolveMessagesForThreadAction,
     removeMessages, decrementUnread, incrementUnread, invalidateThreadCache,
     addNotification, t,
   ]);
@@ -1961,10 +2026,8 @@ function MailboxList({ searchHost }) {
   } = {}) => {
     const threadRow = isThreadListRow(message);
     const threadId = message.thread_id || message.id;
-    const activeFolder = selectedAccountId ? selectedFolder : 'INBOX';
-    const threadGuard = threadRow
-      ? threadDeleteGuardKey(threadId, activeFolder, selectedAccountId)
-      : null;
+    const activeFolder = listFolder;
+    const threadGuard = threadRow ? threadGuardKey(threadId, message) : null;
     const initialGuards = [message.id, threadGuard].filter(Boolean);
     const viewKey = actionViewKey;
 
@@ -2041,7 +2104,7 @@ function MailboxList({ searchHost }) {
       console.error('Archive failed:', err.message);
     }
   }, [
-    isThreadListRow, selectedAccountId, selectedFolder, expandedThreadId,
+    isThreadListRow, selectedAccountId, listFolder, threadGuardKey, expandedThreadId,
     resolveMessagesForThreadAction, removeMessage, setExpandedThreadId,
     decrementUnread, incrementUnread, invalidateThreadCache, addNotification, t,
   ]);
@@ -2205,6 +2268,20 @@ function MailboxList({ searchHost }) {
       }
     };
 
+    // #793: with rows selected, the selection bar's Mark as spam; otherwise the open message's or
+    // conversation's own Spam button, which the pane showing it runs (markSpamOpen).
+    const onMarkSpam = () => {
+      if (scRef.current.selectedIds.size > 0) scRef.current.spamSelection?.();
+      else shortcutBus.emit('markSpamOpen');
+    };
+
+    // #849: the selection bar's Move picker with rows selected; otherwise the open message's or
+    // conversation's own, which the pane showing it opens (moveToFolderOpen).
+    const onMoveToFolder = () => {
+      if (scRef.current.selectedIds.size > 0) scRef.current.moveSelection?.();
+      else shortcutBus.emit('moveToFolderOpen');
+    };
+
     const onToggleRead = () => {
       const { messages, selectedMessageId, updateMessage, decrementUnread, incrementUnread, adjustCategoryCount } = getState();
       if (!selectedMessageId) return;
@@ -2300,6 +2377,8 @@ function MailboxList({ searchHost }) {
     shortcutBus.on('selectMessage', onSelect);
     shortcutBus.on('archive',       onArchive);
     shortcutBus.on('delete',        onDelete);
+    shortcutBus.on('markSpam',      onMarkSpam);
+    shortcutBus.on('moveToFolder',  onMoveToFolder);
     shortcutBus.on('toggleRead',    onToggleRead);
     shortcutBus.on('markUnread',    onMarkUnread);
     shortcutBus.on('forward',       onForward);
@@ -2314,6 +2393,8 @@ function MailboxList({ searchHost }) {
       shortcutBus.off('selectMessage', onSelect);
       shortcutBus.off('archive',       onArchive);
       shortcutBus.off('delete',        onDelete);
+      shortcutBus.off('markSpam',      onMarkSpam);
+      shortcutBus.off('moveToFolder',  onMoveToFolder);
       shortcutBus.off('toggleRead',    onToggleRead);
       shortcutBus.off('markUnread',    onMarkUnread);
       shortcutBus.off('forward',       onForward);
@@ -2383,7 +2464,7 @@ function MailboxList({ searchHost }) {
         break;
       }
       case 'toggleStar': {
-        const newVal = !message.is_starred;
+        const newVal = !isStarredRow(message);
         await setMessagesStarredState(message, newVal);
         break;
       }
@@ -2415,10 +2496,7 @@ function MailboxList({ searchHost }) {
         if (!archiveMessage) break;
         const threadRow = isThreadListRow(archived);
         const threadId = archived.thread_id || archived.id;
-        const activeFolder = selectedAccountId ? selectedFolder : 'INBOX';
-        const threadGuard = threadRow
-          ? threadDeleteGuardKey(threadId, activeFolder, selectedAccountId)
-          : null;
+        const threadGuard = threadRow ? threadGuardKey(threadId, archived) : null;
         const guards = [archived.id, threadGuard].filter(Boolean);
         const viewKey = archiveViewKeyRef.current;
 
@@ -2666,7 +2744,8 @@ function MailboxList({ searchHost }) {
   };
 
   const isDraftsFolder = (() => {
-    if (!selectedAccountId) return false;
+    // All Drafts (#856): each draft opens in its own account's composer (handleSelect).
+    if (!selectedAccountId) return isRoleViewList && selectedFolder === 'role:drafts';
     const account = accounts.find(a => a.id === selectedAccountId);
     if (!account) return false;
     if (account.folder_mappings?.drafts && account.folder_mappings.drafts === selectedFolder) return true;
@@ -2925,18 +3004,26 @@ function MailboxList({ searchHost }) {
     : selectedFolder;
   const label = searchQuery.trim()
     ? `Search: "${searchQuery}"`
-    : isSnoozedView ? t('sidebar.snoozed') : isUnified ? t('sidebar.allInboxes') : folderLabel;
-
+    : isSnoozedView ? t('sidebar.snoozed') : isRoleViewList ? t(ROLE_VIEW_LABELS[selectedFolder])
+      : isUnified ? t('sidebar.allInboxes') : folderLabel;
+  // The scope note names the folder as the header does outside a search.
   const searchScopeLabel = isSnoozedView ? t('sidebar.snoozed') : folderLabel;
   const offerAllFolders = !allFolderSearchSkips(selectedFolderCounts, selectedFolder);
 
+  // A role view's counts are its folders' (roleViewFolders, from the list).
+  const roleViewFolderCounts = isRoleViewList
+    ? (roleViewFolders || []).map(rf => folders[rf.accountId]?.find(f => f.path === rf.path))
+    : [];
   const headerUnread = isSnoozedView && isUnified ? 0
+    : isRoleViewList ? roleViewFolderCounts.reduce((sum, f) => sum + (f?.unread_count || 0), 0)
     : isUnified ? unreadCounts.total
     : selectedFolder === 'INBOX' ? unreadCounts.byAccount[selectedAccountId] ?? 0
       : selectedFolderCounts?.unread_count ?? 0;
   // Paging totals count cached results (threads/categories can be subsets). The
   // unfiltered mailbox header instead shows independently observed server membership.
   const headerSamples = isSnoozedView && isUnified ? []
+    : isRoleViewList
+    ? roleViewFolderCounts.map(f => ({ totalCount: f?.total_count, known: f?.counts_known, stale: f?.counts_stale }))
     : isUnified
     ? accounts.filter(isAccountInUnifiedInbox).map(a => unreadCounts.snapshots?.[a.id])
     : selectedFolder === 'INBOX' ? [unreadCounts.snapshots?.[selectedAccountId]]
@@ -2983,6 +3070,33 @@ function MailboxList({ searchHost }) {
     performSpamLabel(selectedMsgs, bulkSpam.action);
     clearSelection();
   };
+  // The move shortcut on a selection (#849): the Move button's picker, when the button can move
+  // them (one account); never a second press that would close it.
+  scRef.current.moveSelection = () => {
+    if (canMove && !showFolderPicker) handleOpenFolderPicker(selectedMsgs);
+  };
+  // The spam shortcut on a selection (#793): Mark as spam where the selection bar offers it, never
+  // Not spam. Accounts whose folders have not loaded are loaded first, and asked about once more.
+  // Read from the store at the time, as the folder lists it loads land there before any re-render.
+  scRef.current.spamSelection = (retry = true) => {
+    const { selectedIds: ids, displayMessages: shown } = scRef.current;
+    const chosen = shown.filter(m => ids.has(m.id));
+    const state = useStore.getState();
+    const verdict = selectionSpamAction(chosen, acct => {
+      const account = state.accounts.find(a => a.id === acct);
+      if (!state.folders[acct] && !account?.folder_mappings?.spam) return null;
+      return spamFolderPaths(account, state.folders[acct]);
+    });
+    if (verdict.action === 'spam' && verdict.enabled) {
+      setShowBulkMore(false);
+      performSpamLabel(chosen, 'spam');
+      clearSelection();
+      return;
+    }
+    if (!retry || !verdict.pending) return;
+    Promise.all([...new Set(chosen.map(m => m.account_id))].map(loadAccountFolders))
+      .then(() => scRef.current.spamSelection?.(false));
+  };
   // messages are the selected rows as shown: a thread row is its representative message, not
   // expanded to every member the way handleBulkMove expands it. A plugin that needs every member
   // resolves them itself.
@@ -3015,6 +3129,7 @@ function MailboxList({ searchHost }) {
             placeholder={t('messageList.search')}
             value={searchQuery}
             onChange={e => setSearchQuery(e.target.value)}
+            onKeyDown={leaveSearchOnEscape}
             style={{
               width: '100%', padding: '8px 10px 8px 32px',
               background: 'var(--bg-tertiary)', border: '1px solid var(--border)',
@@ -3542,7 +3657,7 @@ function MailboxList({ searchHost }) {
 
               {showFolderPicker && !isMobile && (<>
                 <div onClick={() => setShowFolderPicker(false)} aria-hidden style={{ position: 'fixed', inset: 0, zIndex: 999 }} />
-                <div ref={pickerMenuRef} style={{
+                <div ref={pickerMenuRef} onKeyDown={e => pickerKeyDown(e, pickerMenuRef.current, { onType: ch => setPickerSearch(q => q + ch) })} style={{
                   position: 'fixed',
                   left: descale(pickerPos?.x ?? 0, uiScale), top: descale(pickerPos?.y ?? 0, uiScale),
                   visibility: pickerPos ? 'visible' : 'hidden',
@@ -3593,6 +3708,8 @@ function MailboxList({ searchHost }) {
                           return (
                             <MaterialButton variant="text"
                               key={isAction ? `action-${row.item.key}` : f.path}
+                              data-picker-row={isAction ? 'action' : 'folder'}
+                              tabIndex={-1}
                               onClick={isAction
                                 ? () => runMovePickerAction(row.item, closeBulkPickerAfterAction)
                                 : () => handleBulkMove([...selectedIds], selectedMsgs, f.path)}
@@ -3778,6 +3895,7 @@ function MailboxList({ searchHost }) {
                 onOpenWindow={!isMobile ? handleOpenInWindow : undefined}
                 onMarkRead={handleThreadMarkRead}
                 onStar={handleStar}
+                onStarMessage={handleStarThreadMessage}
                 onDelete={handleDelete}
                 hoverQuickActions={hoverQuickActions}
                 hoverActionSet={hoverActionSet}
@@ -3790,6 +3908,7 @@ function MailboxList({ searchHost }) {
                 onMove={handleRowMove}
                 onDragStart={handleRowDragStart}
                 isMobile={isMobile}
+                touchRows={touchRows}
                 swipeLeftAction={swipeLeftAction}
                 swipeRightAction={swipeRightAction}
                 onSwipeLeft={selectionMode || swipeLeftAction === 'disabled' ? undefined : (msg) => runSwipeAction(swipeLeftAction, msg)}
@@ -3841,6 +3960,7 @@ function MailboxList({ searchHost }) {
                 onMove={handleRowMove}
                 onDragStart={handleRowDragStart}
                 isMobile={isMobile}
+                touchRows={touchRows}
                 swipeLeftAction={swipeLeftAction}
                 swipeRightAction={swipeRightAction}
                 onSwipeLeft={selectionMode || swipeLeftAction === 'disabled' ? undefined : (msg) => runSwipeAction(swipeLeftAction, msg)}
@@ -4054,8 +4174,8 @@ function scopeListParams(params, accountId, folder) {
   if (accountId) {
     params.accountId = accountId;
     params.folder = folder;
-  } else if (folder === SNOOZED_FOLDER) {
-    params.folder = SNOOZED_FOLDER;
+  } else if (folder === SNOOZED_FOLDER || isRoleView(folder)) {
+    params.folder = folder;
   }
   return params;
 }
@@ -4240,14 +4360,14 @@ function EmptyState({ folderSyncing, searchQuery, searching, searchError, unread
   );
 }
 
-function ThreadRow({ message, isExpanded, threadMsgs, isLoadingThread, selectedMessageId, selectedMid, selectedAcct, lastViewedMessageId, showAccount, isNarrow, onThreadClick, onThreadToggle, showMobileAvatars, showMessagePreviews, onSelect, onOpenWindow, onMarkRead, onStar, onDelete, hoverQuickActions, hoverActionSet, onArchive, onSnooze, onContextMenu, onMove, onDragStart, isMobile, swipeLeftAction, swipeRightAction, onSwipeLeft, onSwipeRight, isChecked, selectionMode, onToggleSelect, onRangeSelect, onModifierSelect, onAvatarClick, onLongPress, onExitSelection, onExplainSpam }) {
+function ThreadRow({ message, isExpanded, threadMsgs, isLoadingThread, selectedMessageId, selectedMid, selectedAcct, lastViewedMessageId, showAccount, isNarrow, onThreadClick, onThreadToggle, showMobileAvatars, showMessagePreviews, onSelect, onOpenWindow, onMarkRead, onStar, onStarMessage, onDelete, hoverQuickActions, hoverActionSet, onArchive, onSnooze, onContextMenu, onMove, onDragStart, isMobile, touchRows, swipeLeftAction, swipeRightAction, onSwipeLeft, onSwipeRight, isChecked, selectionMode, onToggleSelect, onRangeSelect, onModifierSelect, onAvatarClick, onLongPress, onExitSelection, onExplainSpam }) {
   const { t } = useTranslation();
   const [hovered, setHovered] = useState(false);
   const messageCount = message.message_count || 1;
   const unreadCount  = parseInt(message.unread_count) || 0;
 
   const { contentRef, swipeBgLeftRef, swipeBgRightRef, tappedRef } = useSwipeRow({
-    isMobile, message, onSwipeLeft, onSwipeRight, onLongPress, onGesture: onExitSelection,
+    isMobile: touchRows, message, onSwipeLeft, onSwipeRight, onLongPress, onGesture: onExitSelection,
     onTap: isMobile && !selectionMode ? onThreadClick : undefined,
   });
 
@@ -4265,7 +4385,7 @@ function ThreadRow({ message, isExpanded, threadMsgs, isLoadingThread, selectedM
   const isLastViewed = selectedHere
     || (!isMobile && (lastViewedMessageId === message.id
     || (lastViewedMessageId && threadMsgs?.some(m => m.id === lastViewedMessageId))));
-  const bgDefault = isMobile ? 'var(--bg-primary)' : 'transparent';
+  const bgDefault = touchRows ? 'var(--bg-primary)' : 'transparent';
   const rowBg = isChecked
     ? 'var(--accent-dim)'
     : (isExpanded ? 'var(--bg-secondary)' : (hovered ? 'var(--bg-tertiary)' : (isLastViewed ? 'var(--accent-glow)' : bgDefault)));
@@ -4277,20 +4397,20 @@ function ThreadRow({ message, isExpanded, threadMsgs, isLoadingThread, selectedM
       {/* Swipe container wraps only the header row */}
       <div style={{ position: 'relative', overflow: 'hidden' }}>
 
-      {isMobile && <SwipeBackground side="left" actionView={leftActionView} innerRef={swipeBgLeftRef} />}
-      {isMobile && <SwipeBackground side="right" actionView={rightActionView} innerRef={swipeBgRightRef} />}
+      {touchRows && <SwipeBackground side="left" actionView={leftActionView} innerRef={swipeBgLeftRef} />}
+      {touchRows && <SwipeBackground side="right" actionView={rightActionView} innerRef={swipeBgRightRef} />}
 
       {/* Thread header row */}
       <div
-        className={`md-message-row${isMobile ? ' no-callout' : ''}`} data-avatar={showAvatar} data-selection={selectionMode}
+        className={`md-message-row${touchRows ? ' no-callout' : ''}`} data-avatar={showAvatar} data-selection={selectionMode}
         ref={contentRef}
         // Drag-to-folder (#130). Threading renders every row through ThreadRow, which never
         // had drag wired up — so with conversations on, no row was draggable and the browser
         // fell back to selecting the row's text. Never a regression: the two features simply
         // never worked together. The payload carries the thread id so the drop resolves the
         // whole conversation from the server; see handleRowDragStart.
-        draggable={!isMobile}
-        onDragStart={!isMobile && onDragStart ? (e) => onDragStart(e, message) : undefined}
+        draggable={!touchRows}
+        onDragStart={!touchRows && onDragStart ? (e) => onDragStart(e, message) : undefined}
         onMouseEnter={() => !isMobile && setHovered(true)}
         onMouseLeave={() => !isMobile && setHovered(false)}
         onClick={selectionMode ? (e) => {
@@ -4310,7 +4430,7 @@ function ThreadRow({ message, isExpanded, threadMsgs, isLoadingThread, selectedM
           onThreadClick();
         }}
         onContextMenu={e => {
-          if (tappedRef.current || e.nativeEvent.pointerType === 'touch') { e.preventDefault(); return; }
+          if (tappedRef.current || isTouchContextMenu(e)) { e.preventDefault(); return; }
           if (!isMobile) onContextMenu(e, message);
         }}
         style={{
@@ -4318,7 +4438,7 @@ function ThreadRow({ message, isExpanded, threadMsgs, isLoadingThread, selectedM
           padding: '11px 14px', cursor: 'pointer',
           background: rowBg, transition: 'background 0.1s',
           position: 'relative',
-          willChange: isMobile ? 'transform' : undefined,
+          willChange: touchRows ? 'transform' : undefined,
         }}
       >
         {!selectionMode && unreadCount > 0 && <span className="md-unread-indicator" role="img" aria-label={t('messageList.unread')} />}
@@ -4363,8 +4483,8 @@ function ThreadRow({ message, isExpanded, threadMsgs, isLoadingThread, selectedM
               {message.has_attachments && (
                 <MaterialIcon name="attach_file" className="md-row-attachment" size={18} />
               )}
-              {message.is_starred && (
-                <MaterialButton variant="icon" className="md-row-inline-action md-row-star"
+              {isStarredRow(message) && (
+                <MaterialButton variant="icon" data-testid="thread-row-star" className="md-row-inline-action md-row-star"
                   aria-label={t('messageList.swipeUnstar')}
                   aria-pressed={true}
                 onClick={e => { e.stopPropagation(); onStar(e, message); }}
@@ -4470,6 +4590,12 @@ function ThreadRow({ message, isExpanded, threadMsgs, isLoadingThread, selectedM
                     }}>
                     {msg.from_name || msg.from_email || t('common.unknown', 'Unknown')}
                   </button>
+                  {msg.is_starred && (
+                    <MaterialButton variant="icon" data-testid="thread-message-star" aria-label={t('contextMenu.unstar')}
+                      onClick={e => onStarMessage?.(e, msg)}>
+                      <MaterialIcon name="star" size={16} style={{ fontVariationSettings: '"FILL" 1' }} />
+                    </MaterialButton>
+                  )}
                   <span style={{ fontSize: 'var(--md-sys-typescale-body-small-size)', color: 'var(--text-tertiary)', flexShrink: 0, marginLeft: 8 }}>
                     {formatDate(msg.date)}
                   </span>
@@ -4490,17 +4616,17 @@ function ThreadRow({ message, isExpanded, threadMsgs, isLoadingThread, selectedM
   );
 }
 
-function MessageRow({ message, selected, lastViewed, isChecked, selectionMode, showAccount, isNarrow, onSelect, onOpenWindow, onToggleSelect, onRangeSelect, onModifierSelect, onAvatarClick, showMobileAvatars, showMessagePreviews, onMarkRead, onStar, onDelete, hoverQuickActions, hoverActionSet, onArchive, onSnooze, onContextMenu, onMove, onDragStart, isMobile, swipeLeftAction, swipeRightAction, onSwipeLeft, onSwipeRight, onLongPress, onExitSelection, onExplainSpam }) {
+function MessageRow({ message, selected, lastViewed, isChecked, selectionMode, showAccount, isNarrow, onSelect, onOpenWindow, onToggleSelect, onRangeSelect, onModifierSelect, onAvatarClick, showMobileAvatars, showMessagePreviews, onMarkRead, onStar, onDelete, hoverQuickActions, hoverActionSet, onArchive, onSnooze, onContextMenu, onMove, onDragStart, isMobile, touchRows, swipeLeftAction, swipeRightAction, onSwipeLeft, onSwipeRight, onLongPress, onExitSelection, onExplainSpam }) {
   const { t } = useTranslation();
   const [hovered, setHovered] = useState(false);
   const { contentRef, swipeBgLeftRef, swipeBgRightRef, tappedRef } = useSwipeRow({
-    isMobile, message, onSwipeLeft, onSwipeRight, onLongPress, onGesture: onExitSelection,
+    isMobile: touchRows, message, onSwipeLeft, onSwipeRight, onLongPress, onGesture: onExitSelection,
     onTap: isMobile && !selectionMode ? () => onSelect(message) : undefined,
   });
 
   // On mobile the row content must be opaque — swipe action panels sit behind it
   // and would show through a transparent background.
-  const bgDefault = isMobile ? 'var(--bg-primary)' : 'transparent';
+  const bgDefault = touchRows ? 'var(--bg-primary)' : 'transparent';
   const selectedColor = message.account_color || 'var(--accent)';
   const bg = (selected && !selectionMode)
     ? 'var(--accent-glow)'
@@ -4557,19 +4683,19 @@ function MessageRow({ message, selected, lastViewed, isChecked, selectionMode, s
         borderBottom: '1px solid var(--border-subtle)',
       }}
     >
-      {isMobile && <SwipeBackground side="left" actionView={leftActionView} innerRef={swipeBgLeftRef} />}
-      {isMobile && <SwipeBackground side="right" actionView={rightActionView} innerRef={swipeBgRightRef} />}
+      {touchRows && <SwipeBackground side="left" actionView={leftActionView} innerRef={swipeBgLeftRef} />}
+      {touchRows && <SwipeBackground side="right" actionView={rightActionView} innerRef={swipeBgRightRef} />}
 
       {/* Foreground row content */}
       <div
         ref={contentRef}
-        className={`md-message-row${isMobile ? ' no-callout' : ''}`} data-avatar={showAvatar} data-selection={selectionMode}
-        draggable={!isMobile}
-        onDragStart={!isMobile ? (e) => onDragStart(e, message) : undefined}
+        className={`md-message-row${touchRows ? ' no-callout' : ''}`} data-avatar={showAvatar} data-selection={selectionMode}
+        draggable={!touchRows}
+        onDragStart={!touchRows ? (e) => onDragStart(e, message) : undefined}
         onClick={handleClick}
         onDoubleClick={onOpenWindow ? (() => onOpenWindow(message)) : undefined}
         onContextMenu={e => {
-          if (tappedRef.current || e.nativeEvent.pointerType === 'touch') { e.preventDefault(); return; }
+          if (tappedRef.current || isTouchContextMenu(e)) { e.preventDefault(); return; }
           if (!isMobile) onContextMenu(e, message);
         }}
         style={{
@@ -4577,7 +4703,7 @@ function MessageRow({ message, selected, lastViewed, isChecked, selectionMode, s
           padding: 'var(--layout-row-py, 11px) var(--layout-row-px, 14px)',
           cursor: 'pointer', background: bg, transition: 'background 0.1s',
           position: 'relative',
-          willChange: isMobile ? 'transform' : undefined,
+          willChange: touchRows ? 'transform' : undefined,
           boxShadow: (selected && !selectionMode && !isMobile)
             ? `inset 0 0 0 1px ${selectedColor}22`
             : undefined,

@@ -15,7 +15,7 @@ test('initial browser chrome and manifest use Material surfaces before JavaScrip
     ]);
     const manifest = JSON.parse(readFileSync(new URL('../public/manifest.json', import.meta.url), 'utf8'));
     assert.equal(manifest.theme_color, getTheme('light').vars['--bg-primary']);
-    assert.equal(manifest.background_color, manifest.theme_color);
+    assert.equal(manifest.background_color, '#202124');
     assert.equal(manifest.display, 'standalone');
   } finally { dom.window.close(); }
 });

@@ -10,8 +10,10 @@ import { MaterialButton, MaterialInput } from '../material/controls.jsx';
 import { Fragment, useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useStore } from '../store/index.js';
+import { useAccountFolders } from '../hooks/useAccountFolders.js';
 import { api } from '../utils/api.js';
 import { shortcutBus } from '../utils/shortcutBus.js';
+import { pickerKeyDown } from '../utils/pickerKeys.js';
 import { canHandlePaneShortcut } from '../utils/shortcutApplicability.js';
 import { useMobile } from '../hooks/useMobile.js';
 import { useListFirst } from '../hooks/useListFirst.js';
@@ -27,7 +29,7 @@ import { selectListedMessage } from '../utils/conversation.js';
 import { bodyCache, prefetchBody as prefetchCachedBody } from '../utils/bodyCache.js';
 import { unsnooze, changeSnooze, refreshCounts } from '../utils/snoozeActions.js';
 import { isDarkTheme, canShowDark, showDark } from '../utils/darkScheme.js';
-import { markMessageUnread } from '../utils/messageHotkeys.js';
+import { markMessageUnread, topOpenMessageWindow } from '../utils/messageHotkeys.js';
 import { BUILTIN_SUMMARIZE } from '../aiActions.js';
 import { openReplyFromMessage, openForwardFromMessage, openForwardAsAttachmentFromMessage, rowOwnMessage } from '../utils/composeFromMessage.js';
 import { aiReplyAvailable } from '../utils/aiReply.js';
@@ -161,7 +163,7 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
   // Antispam (v0.1) — toolbar visibility for the spam / ham buttons.
   // Mirrors the heuristic in ContextMenu.jsx so the toolbar matches the menu.
   const account = accounts.find(a => a.id === message?.account_id);
-  const accountFolders = useStore(s => s.folders[message?.account_id] || []);
+  const accountFolders = useAccountFolders(message?.account_id);
   // Dark email bodies (#228): the setting, and each message's own choice made with the toggle.
   const theme = useStore(s => s.theme);
   const darkEmailBodies = useStore(s => s.darkEmailBodies);
@@ -233,6 +235,7 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
   const [movePickerFolders, setMovePickerFolders] = useState([]);
   const [movePickerLoading, setMovePickerLoading] = useState(false);
   const [moveSearch, setMoveSearch] = useState('');
+  const movePickerRef = useRef(null);
   // Bumped to close the toolbar's menus, which are remounted under a new key.
   const [menuEpoch, setMenuEpoch] = useState(0);
   const [contextMenu, setContextMenu] = useState(null);
@@ -652,6 +655,9 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
     unsubscribe: () => {
       if (!windowMode && message?.list_unsubscribe && !message.unsubscribed_at && unsubscribeStatus !== 'loading' && unsubscribeStatus !== 'done') handleUnsubscribe();
     },
+    // The toolbar's Mark as spam, only where the toolbar shows it (#793).
+    markSpam: () => { if (message && hasSpamFolder && !inSpamFolder) performSingleSpamLabel('spam'); },
+    openMove: () => { if (message && !showMovePicker) handleOpenMovePicker(); },
     loadRemoteImages: async () => {
       if (windowMode || !message) return;
       const id = message.id;
@@ -670,6 +676,18 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
     const onPrintMessage = () => { if (active()) paneActionsRef.current.print?.(); };
     const onUnsubscribe = () => { if (active()) paneActionsRef.current.unsubscribe?.(); };
     const onLoadRemoteImages = () => { if (active()) paneActionsRef.current.loadRemoteImages?.(); };
+    // A message window on top takes the key; the pane behind it does not report a second message.
+    const onMarkSpam = () => {
+      if (!active()) return;
+      if (windowMessageId == null && topOpenMessageWindow(useStore.getState())) return;
+      paneActionsRef.current.markSpam();
+    };
+    // #849: the toolbar's Move picker, opened (never closed) by the shortcut.
+    const onMoveToFolder = () => {
+      if (!active()) return;
+      if (windowMessageId == null && topOpenMessageWindow(useStore.getState())) return;
+      paneActionsRef.current.openMove();
+    };
     const onExplicitUnread = () => {
       if (!active()) return;
       cancelScheduledMarkRead(autoMarkReadTimerRef.current);
@@ -683,6 +701,8 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
     shortcutBus.on('unsubscribe', onUnsubscribe);
     shortcutBus.on('loadRemoteImages', onLoadRemoteImages);
     shortcutBus.on('markUnread', onExplicitUnread);
+    shortcutBus.on('markSpamOpen', onMarkSpam);
+    shortcutBus.on('moveToFolderOpen', onMoveToFolder);
 
     return () => {
       shortcutBus.off('reply',         onReply);
@@ -692,6 +712,8 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
       shortcutBus.off('unsubscribe', onUnsubscribe);
       shortcutBus.off('loadRemoteImages', onLoadRemoteImages);
       shortcutBus.off('markUnread', onExplicitUnread);
+      shortcutBus.off('markSpamOpen', onMarkSpam);
+      shortcutBus.off('moveToFolderOpen', onMoveToFolder);
     };
   }, [windowMessageId]);
 
@@ -911,6 +933,13 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
 
   useEffect(() => {
     if (!showMovePicker) setMoveSearch('');
+  }, [showMovePicker]);
+
+  useEffect(() => {
+    if (!showMovePicker) return;
+    const onKey = e => { if (e.key === 'Escape') setShowMovePicker(false); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
   }, [showMovePicker]);
 
   const movePluginSections = usePluginCollected('move-picker-sections', {
@@ -1445,7 +1474,9 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
           </ActionBtn>
           {showMovePicker && (<>
             <div onClick={() => setShowMovePicker(false)} aria-hidden style={{ position: 'fixed', inset: 0, zIndex: 199 }} />
-            <div style={{
+            {/* role="dialog": list first, MailApp's Escape leaves an open dialog alone, so Escape
+                closes this picker instead of also closing the message under it. */}
+            <div ref={movePickerRef} role="dialog" aria-label={t('contextMenu.moveToFolder')} onKeyDown={e => pickerKeyDown(e, movePickerRef.current, { onType: ch => setMoveSearch(q => q + ch) })} style={{
               position: 'absolute', top: 'calc(100% + 4px)', left: 0,
               background: 'var(--bg-elevated)', border: '1px solid var(--border)',
               borderRadius: 'var(--md-sys-shape-corner-small)', boxShadow: 'var(--shadow-popover)',
@@ -1493,6 +1524,8 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
                           return (
                             <MaterialButton variant="text"
                               key={isAction ? `action-${row.item.key}` : f.path}
+                              data-picker-row={isAction ? 'action' : 'folder'}
+                              tabIndex={-1}
                               onClick={isAction ? () => runMovePickerAction(row.item, closeMovePicker) : () => handleMoveToFolder(f.path)}
                               style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '8px 12px', background: 'none', border: 'none', color: 'var(--text-primary)', fontSize: 'var(--md-sys-typescale-body-medium-size)', cursor: 'pointer', textAlign: 'left', transition: 'background 0.1s' }}
                               

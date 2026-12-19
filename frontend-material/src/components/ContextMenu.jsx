@@ -8,7 +8,9 @@ import { Fragment, useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { copyToClipboard } from '../utils/clipboard.js';
 import { useStore } from '../store/index.js';
+import { useAccountFolders } from '../hooks/useAccountFolders.js';
 import { api } from '../utils/api.js';
+import { isStarredRow } from '../utils/listSort.js';
 import { getContextMenuPolicy, resolveContextMenuMessage } from '../utils/contextMenuPolicy.js';
 import { downloadEml } from '../utils/downloadEml.js';
 import { isSnoozed } from '../utils/snoozeActions.js';
@@ -19,9 +21,11 @@ import FolderPathLabel from './FolderPathLabel.jsx';
 import { buildMovePickerSections, movePickerSectionHeading, movePickerFoldersEmpty, runMovePickerAction } from '../utils/folderDisplay.js';
 import { useUiScale } from '../hooks/useUiScale.js';
 import { useMobile } from '../hooks/useMobile.js';
+import { pickerKeyDown } from '../utils/pickerKeys.js';
 
 // ─── Context Menu ─────────────────────────────────────────────────────────────
 const CATEGORIES = ['primary', 'newsletter', 'promotion', 'automated', 'social'];
+const quoteSearchValue = value => `"${String(value).replace(/[\\"]/g, '\\$&')}"`;
 
 export default function ContextMenu({ x, y, message, onClose, onAction, defaultMoveView = false, defaultSnoozeView = false, variant = 'inbox', selectedText = '' }) {
   const { t } = useTranslation();
@@ -35,7 +39,9 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
   // Pull the current account so we can render the spam/ham visibility based on
   // folder_mappings.spam + special_use heuristics instead of a fragile name match.
   const account = useStore(s => s.accounts.find(a => a.id === message.account_id));
-  const accountFolders = useStore(s => s.folders[message.account_id] || []);
+  // Loaded when missing: without it an account whose list the sidebar has not loaded shows no
+  // Mark as spam.
+  const accountFolders = useAccountFolders(message.account_id);
   const categorizationEnabled = useStore(s => s.categorizationEnabled);
   const categorizationActive = categorizationEnabled || !!account?.categorization_enabled;
   const menuRef = useRef(null);
@@ -44,6 +50,7 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
   // A plugin submenu (render fn) takes over the menu content area, like categorizeView/moveView.
   // Set via the openSubmenu capability handed to context-menu-item contributions; null = item list.
   const [pluginSubmenu, setPluginSubmenu] = useState(null);
+  const movePickerRef = useRef(null);
   const [moveView, setMoveView] = useState(defaultMoveView);
   const [moveFolders, setMoveFolders] = useState(null);
   const [moveFoldersLoading, setMoveFoldersLoading] = useState(defaultMoveView);
@@ -55,6 +62,7 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
   const [customTime, setCustomTime] = useState(SNOOZE_DEFAULT_TIME);
   const customUntil = customDate && customTime ? snoozeCustomUntil(customDate, customTime) : null;
   const customUntilOk = Boolean(customUntil) && !snoozeTooFar(customUntil);
+  const [findAllByView, setFindAllByView] = useState(false);
   // false, or which category list is open: 'message' (this message), 'sender' or 'domain' (#490).
   const [categorizeView, setCategorizeView] = useState(false);
   const [folderSearch, setFolderSearch] = useState('');
@@ -125,6 +133,15 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
     }
   };
 
+  const handleFindAllBy = field => {
+    const value = String((field === 'from' ? message.from_email : message.subject) || '').trim();
+    if (!message.account_id || !value) return;
+    const state = useStore.getState();
+    if (state.selectedAccountId !== message.account_id) state.setSelectedAccount(message.account_id);
+    state.setSearchQuery(`in:all ${field}:${quoteSearchValue(value)}`);
+    onClose();
+  };
+
   // Return focus to the source control when the entire menu closes.
   useEffect(() => {
     menuOpenerRef.current = document.activeElement;
@@ -153,8 +170,9 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
     entries.forEach((entry, i) => { entry.tabIndex = i === (activeIndex < 0 ? 0 : activeIndex) ? 0 : -1; });
     if (!menu.contains(document.activeElement)) focusItem(0);
     const handleKey = event => {
-      if (event.defaultPrevented || event.target.closest('[aria-modal="true"]')) return;
+      if (event.defaultPrevented || event.target.closest?.('[aria-modal="true"]')) return;
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); return; }
+      if (event.target.closest?.('[data-picker-row]')) return;
       if (!menu.contains(event.target) || event.target.closest('input, textarea, select, [contenteditable="true"]')) return;
       const entries = focusItems();
       if (!entries.length) return;
@@ -179,7 +197,7 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
     };
     document.addEventListener('keydown', handleKey, true);
     return () => document.removeEventListener('keydown', handleKey, true);
-  }, [onClose, moveView, snoozeView, customSnoozeView, categorizeView, pluginSubmenu]);
+  }, [onClose, moveView, snoozeView, customSnoozeView, categorizeView, findAllByView, pluginSubmenu]);
 
   // Plugin-contributed action items (currently GTD's submenu + sidebar "Done"), spliced into the
   // Actions group at the seam below. Core stays plugin-agnostic; openSubmenu lets an item take over
@@ -249,8 +267,8 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
           action: () => onAction(hasUnread ? 'markRead' : 'markUnread'),
         },
         {
-          label: message.is_starred ? t('contextMenu.unstar') : t('contextMenu.star'),
-          icon: <MaterialIcon name="star" size={14} style={{ color: message.is_starred ? 'var(--md-sys-color-primary)' : undefined, fontVariationSettings: message.is_starred ? '"FILL" 1' : '"FILL" 0' }} />,
+          label: isStarredRow(message) ? t('contextMenu.unstar') : t('contextMenu.star'),
+          icon: <MaterialIcon name="star" size={14} style={{ color: isStarredRow(message) ? 'var(--md-sys-color-primary)' : undefined, fontVariationSettings: isStarredRow(message) ? '"FILL" 1' : '"FILL" 0' }} />,
           action: () => onAction('toggleStar'),
         },
         ...(!menuPolicy.select ? [] : [{
@@ -260,6 +278,16 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
         }]),
       ]
     },
+    ...(!isMessagePane && message.account_id ? [{
+      group: 'Find',
+      actions: [{
+        label: t('contextMenu.findAllBy'),
+        icon: <MaterialIcon name="search" size={14} />,
+        action: () => setFindAllByView(true),
+        keepOpen: true,
+        hasSubmenu: true,
+      }],
+    }] : []),
     {
       group: 'Actions',
       actions: [
@@ -502,6 +530,24 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
           // A plugin item opened its own submenu (e.g. GTD's classify/remove list). It renders its
           // own back row; onBack returns to the item list.
           pluginSubmenu(() => setPluginSubmenu(null))
+        ) : findAllByView ? (
+          <>
+            <MaterialButton variant="menu" type="button" role="menuitem" data-menu-back tabIndex={-1}
+              onClick={() => setFindAllByView(false)}>
+              <MaterialIcon name="arrow_back" size={14} />
+              <span>{t('contextMenu.findAllBy')}</span>
+            </MaterialButton>
+            <MenuItem
+              label={t('messageList.sortSender')}
+              disabled={!message.account_id || !String(message.from_email || '').trim()}
+              onClick={() => handleFindAllBy('from')}
+            />
+            <MenuItem
+              label={t('messageList.sortSubject')}
+              disabled={!message.account_id || !String(message.subject || '').trim()}
+              onClick={() => handleFindAllBy('subject')}
+            />
+          </>
         ) : categorizeView ? ((() => {
           // "Always for this sender/domain" needs an address to match on (#490).
           const sender = String(message.from_email || '').trim().toLowerCase();
@@ -709,8 +755,8 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
             </>
           )
         ) : moveView ? (
-          /* Folder picker view */
-          <>
+          /* Folder picker view: the arrow keys and Enter work it too (#849) */
+          <div ref={movePickerRef} onKeyDown={e => pickerKeyDown(e, movePickerRef.current, { onType: ch => setFolderSearch(q => q + ch) })}>
             {defaultMoveView ? (
               <div style={{
                 padding: '8px 14px',
@@ -779,6 +825,7 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
                       )}
                       {section.rows.map(row => row.kind === 'action' ? (
                         <FolderMenuItem
+                          kind="action"
                           key={`action-${row.item.key}`}
                           icon={row.item.renderIcon(13)}
                           label={row.item.label}
@@ -786,6 +833,7 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
                         />
                       ) : (
                         <FolderMenuItem
+                          kind="folder"
                           key={row.folder.path}
                           folder={row.folder}
                           onClick={() => { onAction('moveTo', row.folder.path); onClose(); }}
@@ -807,7 +855,7 @@ export default function ContextMenu({ x, y, message, onClose, onAction, defaultM
                 );
               })()}
             </div>
-          </>
+          </div>
         ) : (
           /* Normal groups */
           <>
@@ -880,7 +928,7 @@ function MenuItem({ icon, label, onClick, danger, hasSubmenu, disabled }) {
   );
 }
 
-function FolderMenuItem({ folder, icon: iconOverride, label, onClick }) {
+function FolderMenuItem({ folder, icon: iconOverride, label, onClick, kind }) {
   const [hov, setHov] = useState(false);
   const su = (folder?.special_use || '').toLowerCase();
   const icon = iconOverride ? iconOverride
@@ -900,6 +948,7 @@ function FolderMenuItem({ folder, icon: iconOverride, label, onClick }) {
       role="menuitem"
       tabIndex={-1}
       onClick={onClick}
+      data-picker-row={kind}
       onMouseEnter={() => setHov(true)}
       onMouseLeave={() => setHov(false)}
       style={{

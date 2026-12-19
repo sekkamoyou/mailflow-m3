@@ -16,10 +16,11 @@ function Field({ label, children }) {
   </div>;
 }
 
-function Check({ label, checked, onChange }) {
+function Check({ label, desc, checked, onChange }) {
+  const id = useId();
   return <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 12 }}>
-    <span>{label}</span>
-    <MaterialButton variant="switch" role="switch" aria-label={label} aria-checked={checked} selected={checked}
+    <span>{label}{desc && <small id={id} style={{ ...helpStyle, display: 'block' }}>{desc}</small>}</span>
+    <MaterialButton variant="switch" role="switch" aria-label={label} aria-describedby={desc ? id : undefined} aria-checked={checked} selected={checked}
       type="button" onClick={() => onChange(!checked)} />
   </div>;
 }
@@ -57,8 +58,8 @@ export function UserWebhookSettings() {
   async function save() {
     setBusy(true); setError(''); setMessage('');
     try {
-      const { enabled, format, includeSender, includeSubject } = config;
-      await api.webhooks.save({ enabled, format, includeSender, includeSubject, ...(url ? { url } : {}), ...(format === 'generic' ? {} : !useToken ? { token: '' } : token ? { token } : {}) });
+      const { enabled, format, includeSender, includeSubject, includeLink } = config;
+      await api.webhooks.save({ enabled, format, includeSender, includeSubject, ...(config.linkAvailable ? { includeLink: !!includeLink } : {}), ...(url ? { url } : {}), ...(format === 'generic' ? {} : !useToken ? { token: '' } : token ? { token } : {}) });
       // Clear secrets immediately after a successful write, even if the refresh fails.
       setUrl(''); setToken('');
       const saved = await api.webhooks.get();
@@ -109,6 +110,8 @@ export function UserWebhookSettings() {
           </>}
           <Check label={t('webhooks.sender')} checked={!!config.includeSender} onChange={v => edit('includeSender', v)} />
           <Check label={t('webhooks.subject')} checked={!!config.includeSubject} onChange={v => edit('includeSubject', v)} />
+          {/* #834: opt-in, since it names this instance and the message to the notification server. */}
+          {config.linkAvailable && <Check label={t('webhooks.link')} desc={t('webhooks.linkDesc')} checked={!!config.includeLink} onChange={v => edit('includeLink', v)} />}
           <p style={helpStyle}>{t('webhooks.testHelp')}</p>
         </>}
         {(config.enabled || dirty || config.urlConfigured) && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>

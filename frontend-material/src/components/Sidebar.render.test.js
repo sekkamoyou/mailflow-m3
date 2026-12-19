@@ -61,6 +61,7 @@ const React = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { useStore } = await import('../store/index.js');
 const Sidebar = (await import('./Sidebar.jsx')).default;
+const { applyDeleteGuard, clearDeleteGuard } = await import('../utils/pendingDeletes.js');
 
 const ACCOUNT = { id: 'acct-1', email_address: 'a@example.com', name: 'A', color: '#6366f1', enabled: true, include_in_unified_inbox: true };
 // The issue's example: Investments holds no mail itself, its subfolders hold three unread.
@@ -447,5 +448,255 @@ describe('Sidebar: Sign out', () => {
     } finally {
       dom.window.innerWidth = width;
     }
+  });
+});
+
+// #785: the server moves a message by folder path within its own account, so mail dropped on a
+// folder of another account went to the same-named folder of its own account, or failed. Only
+// mail from the folder's own account moves now; the rest stays, and the user is told why.
+describe('Sidebar: dropping mail on a folder of another account (#785)', () => {
+  const accounts = ['A', 'B'].map(name => ({ ...ACCOUNT, id: `acct-${name}`, name, email_address: `${name.toLowerCase()}@example.com` }));
+  const projectFolders = [{ path: 'INBOX', name: 'INBOX' }, { path: 'Projects', name: 'Projects' }];
+  const fromA = { id: 'msg-a', account_id: 'acct-A', folder: 'INBOX', is_read: true, subject: 'From A' };
+  const fromB = { id: 'msg-b', account_id: 'acct-B', folder: 'INBOX', is_read: true, subject: 'From B' };
+
+  let fetches;
+  let realFetch;
+  async function mountTwoAccounts() {
+    realFetch = globalThis.fetch;
+    fetches = [];
+    globalThis.fetch = async (url, init) => { fetches.push(String(url)); return realFetch(url, init); };
+    await mount({ state: {
+      accounts,
+      folders: { 'acct-A': projectFolders, 'acct-B': projectFolders },
+      expandedAccounts: { 'acct-A': true, 'acct-B': true },
+      selectedAccountId: null, selectedFolder: 'INBOX',
+      messages: [fromA, fromB], searchResults: [], notifications: [],
+    } });
+  }
+
+  // The Projects row in the given account's tree: the first one after that account's address.
+  function projectsOf(email) {
+    const doc = dom.window.document;
+    const header = [...doc.querySelectorAll('*')].find(el => el.textContent === email && !el.children.length);
+    assert.ok(header, `expected the header of ${email}`);
+    const row = [...doc.querySelectorAll('span')]
+      .find(s => s.textContent === 'Projects' && header.compareDocumentPosition(s) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
+    assert.ok(row, `expected Projects under ${email}`);
+    return row;
+  }
+
+  async function drop(target, payload) {
+    const data = { 'application/x-mailflow-message': JSON.stringify(payload) };
+    const event = new dom.window.Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'dataTransfer', { value: { types: Object.keys(data), getData: type => data[type] ?? '' } });
+    await React.act(async () => { target.dispatchEvent(event); });
+  }
+
+  const listed = () => useStore.getState().messages.map(m => m.id);
+  const notices = () => useStore.getState().notifications.map(n => n.title);
+
+  async function cleanUp() {
+    // Cancel a move still held for undo, so nothing is sent after the test.
+    for (const n of useStore.getState().notifications) n.onUndo?.();
+    globalThis.fetch = realFetch;
+  }
+
+  test('a message from another account stays where it is', async () => {
+    await mountTwoAccounts();
+    try {
+      await drop(projectsOf('b@example.com'), { messageId: 'msg-a', accountId: 'acct-A' });
+      assert.deepEqual(listed(), ['msg-a', 'msg-b']);
+      assert.deepEqual(notices(), ['messageList.bulkMoved.otherAccount']);
+    } finally {
+      await cleanUp();
+    }
+  });
+
+  test('a conversation from another account stays, without loading it', async () => {
+    await mountTwoAccounts();
+    try {
+      await drop(projectsOf('b@example.com'), { messageId: 'msg-a', accountId: 'acct-A', threadId: 'msg-a', threadFolder: 'INBOX', threadUnified: true });
+      assert.deepEqual(listed(), ['msg-a', 'msg-b']);
+      assert.deepEqual(notices(), ['messageList.bulkMoved.otherAccount']);
+      assert.deepEqual(fetches.filter(url => url.includes('/mail/thread')), []);
+    } finally {
+      await cleanUp();
+    }
+  });
+
+  test('from a selection across accounts, only the folder\'s own account\'s mail moves', async () => {
+    await mountTwoAccounts();
+    try {
+      await drop(projectsOf('b@example.com'), { messageIds: ['msg-a', 'msg-b'], accountId: 'acct-A' });
+      assert.deepEqual(listed(), ['msg-a']);
+      assert.deepEqual(notices().sort(), ['messageList.bulkMoved.otherAccount', 'messageList.bulkMoved.title']);
+    } finally {
+      await cleanUp();
+    }
+  });
+
+  test('a message dropped on a folder of its own account still moves', async () => {
+    await mountTwoAccounts();
+    try {
+      await drop(projectsOf('a@example.com'), { messageId: 'msg-a', accountId: 'acct-A' });
+      assert.deepEqual(listed(), ['msg-b']);
+      assert.deepEqual(notices(), ['messageList.bulkMoved.title']);
+    } finally {
+      await cleanUp();
+    }
+  });
+});
+
+// #883: a reload while the Undo bar counted down (a sync, another action's refresh) still found the
+// dropped message in its folder on the server and showed it again, as #860 was for the list's own
+// moves. The drop holds it out of every reload until the move commits, and gives it back on Undo.
+describe('Sidebar: a dropped message stays out of reloads during Undo (#883)', () => {
+  const projectFolders = [{ path: 'INBOX', name: 'INBOX' }, { path: 'Projects', name: 'Projects' }];
+  const row = { id: 'msg-883', account_id: 'acct-1', folder: 'INBOX', is_read: true, subject: 'Dropped' };
+  const other = { id: 'msg-883b', account_id: 'acct-1', folder: 'INBOX', is_read: true, subject: 'Stays' };
+
+  async function dropOnProjects(payload) {
+    const target = [...dom.window.document.querySelectorAll('span')].find(s => s.textContent === 'Projects');
+    assert.ok(target, 'expected the Projects folder');
+    const data = { 'application/x-mailflow-message': JSON.stringify(payload) };
+    const event = new dom.window.Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'dataTransfer', { value: { types: Object.keys(data), getData: type => data[type] ?? '' } });
+    await React.act(async () => { target.dispatchEvent(event); });
+  }
+  // What a reload of INBOX from the server would show: both rows are still there until the move commits.
+  const reloaded = () => applyDeleteGuard([{ ...row }, { ...other }]).map(m => m.id);
+
+  test('a reload during Undo keeps it hidden; Undo shows it again', async () => {
+    await mount({ state: {
+      folders: { 'acct-1': projectFolders }, expandedAccounts: { 'acct-1': true },
+      selectedAccountId: 'acct-1', selectedFolder: 'INBOX',
+      messages: [row, other], searchResults: [], notifications: [],
+    } });
+    try {
+      await dropOnProjects({ messageId: row.id, accountId: 'acct-1' });
+      assert.deepEqual(useStore.getState().messages.map(m => m.id), [other.id]);
+      assert.deepEqual(reloaded(), [other.id], 'a reload in the Undo window does not bring it back');
+      assert.deepEqual(applyDeleteGuard([{ ...row, folder: 'Projects' }]).map(m => m.id), [row.id], 'it shows at once in the folder it went to');
+      const undo = useStore.getState().notifications.find(n => n.onUndo);
+      assert.ok(undo, 'the move offers Undo');
+      await React.act(async () => { undo.onUndo(); });
+      assert.deepEqual(reloaded(), [row.id, other.id], 'after Undo a reload shows it');
+    } finally {
+      for (const n of useStore.getState().notifications) n.onUndo?.();
+      clearDeleteGuard(row.id);
+    }
+  });
+});
+
+// #784: a favorite whose folder was deleted had no menu at all, so it could not be removed.
+describe('Sidebar: a favorite whose folder is gone', () => {
+  const rightClick = async el => {
+    await React.act(async () => {
+      el.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 40 }));
+    });
+  };
+  const rowLabel = text => [...dom.window.document.querySelectorAll('span')].find(s => s.textContent === text);
+  const menuItems = () => [...dom.window.document.querySelectorAll('button[role="menuitem"]')];
+  const menuEntries = () => menuItems().map(el => el.textContent.trim()).filter(Boolean);
+
+  test('right-click offers Remove from Favorites alone, and it removes the favorite', async () => {
+    await mount({ state: { favoriteFolders: [{ accountId: 'acct-1', path: 'Gone', label: 'Old receipts' }, { accountId: 'acct-1', path: 'Banking' }] } });
+    const label = rowLabel('Old receipts');
+    assert.ok(label, 'the favorite is listed');
+    await rightClick(label);
+    const entries = menuEntries();
+    assert.ok(entries.includes('Remove from Favorites'), entries.join(' | '));
+    assert.ok(!entries.includes('sidebar.folderMenu.rename') && !entries.includes('sidebar.folderMenu.markAllRead'), entries.join(' | '));
+    const remove = menuItems().find(el => el.textContent.trim() === 'Remove from Favorites');
+    await React.act(async () => { remove.click(); });
+    assert.deepEqual(useStore.getState().favoriteFolders.map(f => f.path), ['Banking']);
+  });
+
+  test('a favorite whose folder exists keeps the whole menu', async () => {
+    await mount({ state: { favoriteFolders: [{ accountId: 'acct-1', path: 'Banking', label: 'Bank' }] } });
+    await rightClick(rowLabel('Bank'));
+    const entries = menuEntries();
+    assert.ok(entries.includes('Remove from Favorites') && entries.includes('sidebar.folderMenu.markAllRead'), entries.join(' | '));
+  });
+
+  test('no menu before the account\'s folders are loaded: the folder is not known to be gone', async () => {
+    await mount({ state: { folders: {}, favoriteFolders: [{ accountId: 'acct-1', path: 'Banking', label: 'Bank' }] } });
+    const label = rowLabel('Bank');
+    if (label) await rightClick(label);
+    assert.ok(!menuEntries().includes('Remove from Favorites'));
+  });
+});
+
+// #856: the All Inboxes row's menu switches it between All Inboxes and Sent, Drafts or Archive
+// across the same accounts. The row then names and opens that view.
+describe('Sidebar: the All Inboxes view menu', () => {
+  const SECOND = { ...ACCOUNT, id: 'acct-2', email_address: 'b@example.com', name: 'B' };
+  const unifiedRow = () => [...dom.window.document.querySelectorAll('[data-mailbox-row]')]
+    .find(el => /^sidebar\.all/.test(el.textContent));
+  const trigger = () => dom.window.document.querySelector('[data-unified-view-menu]');
+  const mountTwo = (state = {}) => mount({ state: {
+    accounts: [ACCOUNT, SECOND], folders: { 'acct-1': FOLDERS, 'acct-2': [] },
+    unreadCounts: { total: 4, byAccount: { 'acct-1': 4 }, complete: true }, ...state,
+  } });
+
+  test('no menu with a single account, which has no All Inboxes row', async () => {
+    await mount({});
+    assert.equal(trigger(), null);
+  });
+
+  test('the picker stays inside a modal drawer so focus isolation cannot disable it', async () => {
+    await mountTwo();
+    const drawer = document.getElementById('root');
+    drawer.setAttribute('aria-modal', 'true');
+    try {
+      await React.act(async () => trigger().click());
+      assert.ok(drawer.querySelector('[data-unified-view="role:drafts"]'));
+    } finally { drawer.removeAttribute('aria-modal'); }
+  });
+
+  test('the menu offers the four views, the current one checked', async () => {
+    await mountTwo({ selectedAccountId: null, selectedFolder: 'INBOX' });
+    assert.equal(trigger().getAttribute('aria-expanded'), 'false');
+    await React.act(async () => { trigger().click(); });
+    assert.equal(trigger().getAttribute('aria-expanded'), 'true');
+    const items = [...dom.window.document.querySelectorAll('[role="menuitemradio"]')];
+    assert.deepEqual(items.map(i => i.dataset.unifiedView), ['INBOX', 'role:sent', 'role:drafts', 'role:archive']);
+    assert.deepEqual(items.map(i => i.getAttribute('aria-checked')), ['true', 'false', 'false', 'false']);
+    assert.equal(dom.window.document.activeElement, items[0], 'focus moves into the menu');
+  });
+
+  test('picking Sent opens it with no account selected, and the row then names it, without the inbox badge', async () => {
+    await mountTwo({ selectedAccountId: null, selectedFolder: 'INBOX' });
+    assert.equal(unifiedRow().textContent, 'sidebar.allInboxes4');
+    await React.act(async () => { trigger().click(); });
+    await React.act(async () => { dom.window.document.querySelector('[data-unified-view="role:sent"]').click(); });
+    assert.equal(useStore.getState().selectedAccountId, null);
+    assert.equal(useStore.getState().selectedFolder, 'role:sent');
+    assert.equal(dom.window.document.querySelector('[role="menu"]'), null, 'the menu closes');
+    assert.equal(unifiedRow().textContent, 'sidebar.allSent');
+    assert.ok(unifiedRow().className.includes('nav-item-active'));
+    assert.equal(dom.window.document.activeElement, trigger(), 'focus goes back to the button');
+  });
+
+  test('the row reopens the view it names, and leaving for a folder puts it back to All Inboxes', async () => {
+    await mountTwo({ selectedAccountId: null, selectedFolder: 'role:archive' });
+    assert.equal(unifiedRow().textContent, 'sidebar.allArchive');
+    await React.act(async () => { unifiedRow().click(); });
+    assert.equal(useStore.getState().selectedFolder, 'role:archive');
+    await React.act(async () => { useStore.getState().setSelectedAccount('acct-1', 'INBOX'); });
+    assert.equal(unifiedRow().textContent, 'sidebar.allInboxes4');
+    assert.ok(!unifiedRow().className.includes('nav-item-active'));
+  });
+
+  test('Escape closes the menu and puts focus back on the button', async () => {
+    await mountTwo({ selectedAccountId: null, selectedFolder: 'INBOX' });
+    await React.act(async () => { trigger().click(); });
+    const menu = dom.window.document.querySelector('[role="menu"]');
+    await React.act(async () => {
+      menu.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    assert.equal(dom.window.document.querySelector('[role="menu"]'), null);
+    assert.equal(dom.window.document.activeElement, trigger());
   });
 });

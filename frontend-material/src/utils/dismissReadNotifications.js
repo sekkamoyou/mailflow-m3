@@ -7,8 +7,9 @@ export async function dismissReadNotifications(ids, getMessage, { confirmed = fa
     const notifications = await registration.getNotifications({ tag: 'mailflow-new-mail' });
     const affected = ids && new Set(ids);
     await Promise.all(notifications.map(async notification => {
-      const { messageId, messageIds } = notification.data || {};
-      const messages = messageId ? [messageId] : messageIds;
+      const { messageId, messageIds, messages: pending, incomplete } = notification.data || {};
+      if (incomplete) return;
+      const messages = Array.isArray(pending) ? pending.map(m => m?.id) : messageId ? [messageId] : messageIds;
       if (!Array.isArray(messages) || !messages.length || !messages.every(id => typeof id === 'string' && id)) return;
       if (affected && !messages.some(id => affected.has(id))) return;
       try {
