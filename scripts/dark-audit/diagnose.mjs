@@ -10,7 +10,7 @@
 // itself (an animation) from a restore that is not exact.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compareWithLight } from '../../frontend/src/utils/emailContrast.js';
+import { compareWithLight } from '../../frontend-material/src/utils/emailContrast.js';
 import { openHarness, DARK_MODES, applies } from './audit.mjs';
 import { PREPARED } from './prepare.mjs';
 

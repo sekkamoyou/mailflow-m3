@@ -1,17 +1,5 @@
-# MailFlow — pre-built image install
-#
-# Quick start:
-#   curl -o docker-compose.yml https://raw.githubusercontent.com/maathimself/mailflow/main/docker-compose.ghcr.yml
-#   curl -o .env               https://raw.githubusercontent.com/maathimself/mailflow/main/.env.example
-#   # edit .env, then:
-#   docker compose up -d
-#
-# To update:
-#   docker compose pull && docker compose up -d --remove-orphans
-#
-# To pin a specific version instead of latest, set MAILFLOW_VERSION in your .env:
-#   MAILFLOW_VERSION=1.0.0
-
+# MailFlow M3 only. Use a verified pair from M3 release notes after both
+# images have been published. Missing tags stop Compose before it pulls.
 services:
 
   # ── Frontend (Caddy: serves the React app, proxies the API, terminates HTTPS) ──
@@ -19,7 +7,7 @@ services:
   # certificate (or yours in ./certs) and HTTP on APP_HTTP_PORT for a reverse proxy in
   # front; Let's Encrypt for DOMAIN; or HTTP only.
   frontend:
-    image: ghcr.io/maathimself/mailflow-frontend:${MAILFLOW_VERSION:-latest}
+    image: ghcr.io/sekkamoyou/mailflow-m3-frontend:${M3_FRONTEND_TAG:?Set M3_FRONTEND_TAG from the M3 release notes}
     container_name: mailflow-frontend
     restart: unless-stopped
     ports:
@@ -52,7 +40,7 @@ services:
 
   # ── Backend API ──────────────────────────────────────────────────────────────
   backend:
-    image: ghcr.io/maathimself/mailflow-backend:${MAILFLOW_VERSION:-latest}
+    image: ghcr.io/sekkamoyou/mailflow-m3-backend:${M3_BACKEND_TAG:?Set M3_BACKEND_TAG from the M3 release notes}
     container_name: mailflow-backend
     restart: unless-stopped
     # Room for a send in flight to finish on a restart (the backend waits up to 25 s).

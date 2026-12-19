@@ -3,15 +3,13 @@
 # nginx:1.27-alpine via the NGINX_BASE build arg.
 ARG NGINX_BASE=nginx:alpine
 
-FROM node:22-alpine AS builder
+ARG FRONTEND_BASE=caddy:2-alpine
+
+FROM --platform=$BUILDPLATFORM node:22-alpine AS builder
 
 WORKDIR /app
 
 COPY package*.json ./
-# electron is a devDependency used only for desktop packaging (electron-builder),
-# never by the web/vite build. Skip its ~100MB binary download so the multi-arch
-# image build (incl. arm64 under QEMU) stays fast and can't fail on a flaky fetch.
-ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1
 RUN npm ci
 
 COPY . .
@@ -27,7 +25,22 @@ ENV VITE_FRONTEND_SOURCE_URL=${VITE_FRONTEND_SOURCE_URL} \
 
 RUN npm run build
 
-FROM ${NGINX_BASE}
+FROM ${FRONTEND_BASE} AS caddy-runtime
+
+# openssl makes the self-signed certificate on first start (caddy/start.sh).
+RUN apk add --no-cache openssl && mkdir -p /etc/mailflow/certs
+
+COPY --from=builder /app/dist /srv
+COPY caddy/Caddyfile caddy/sites-*.caddy /etc/caddy/
+COPY caddy/start.sh /usr/local/bin/mailflow-start
+RUN chmod +x /usr/local/bin/mailflow-start
+
+EXPOSE 80 443 443/udp
+
+CMD ["/usr/local/bin/mailflow-start"]
+
+# Keep nginx as the default for standalone builds.
+FROM ${NGINX_BASE} AS nginx-runtime
 
 RUN apk add --no-cache openssl
 

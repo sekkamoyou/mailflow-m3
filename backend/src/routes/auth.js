@@ -872,7 +872,7 @@ export async function patchPreferences(req, res) {
   const undoSendSecondsVal = undoSendSeconds != null && [0, 5, 10, 20, 30].includes(Number(undoSendSeconds))
     ? String(Number(undoSendSeconds)) : null;
   // #440: which hover quick actions the message list shows. Same vocabulary and canonical
-  // order as frontend/src/utils/hoverActions.js; unknown keys are dropped rather than stored.
+  // order as frontend-material/src/utils/hoverActions.js; unknown keys are dropped rather than stored.
   const HOVER_ACTION_KEYS = ['markRead', 'star', 'archive', 'snooze', 'delete', 'move'];
   const hoverActionSetJson = Array.isArray(hoverActionSet)
     ? JSON.stringify(HOVER_ACTION_KEYS.filter(k => hoverActionSet.includes(k)))

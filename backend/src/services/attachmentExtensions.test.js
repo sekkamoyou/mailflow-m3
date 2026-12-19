@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import * as canonical from './attachmentExtensions.js';
-// The download warning's bundled copy. The frontend image cannot import from backend/src, so it keeps
+// The download warning's bundled copy. The M3 web image cannot import from backend/src, so it keeps
 // its own, and this is what stops the two lists drifting apart again (#457). It is loaded without
-// frontend/node_modules, which the backend CI job does not install, so that file stays import-free.
-import * as bundled from '../../../frontend/src/utils/attachmentExtensions.js';
+// frontend-material/node_modules, which the backend CI job does not install, so that file stays import-free.
+import * as bundled from '../../../frontend-material/src/utils/attachmentExtensions.js';
 import { scoreRules } from './spamRules.js';
 
 const TIERS = ['BLOCK', 'WARN', 'NOTICE', 'DECOY'];
 
 describe('attachment extension tiers', () => {
-  it.each(TIERS)('frontend/src/utils/attachmentExtensions.js has the same %s set', (tier) => {
+  it.each(TIERS)('frontend-material/src/utils/attachmentExtensions.js has the same %s set', (tier) => {
     const missing = [...canonical[tier]].filter(ext => !bundled[tier].has(ext)).sort();
     const extra = [...bundled[tier]].filter(ext => !canonical[tier].has(ext)).sort();
     // Named, so a failure says which extensions to add or remove on which side.

@@ -42,55 +42,63 @@ Forward, Move, Star, and Delete fit in the toolbar at 416px and 100% scale. At 3
 
 ## Run MailFlow M3
 
-Use the **MailFlow M3 frontend with a compatible MailFlow M3 backend**. Choose a tested pair from the release notes and replace the two tag placeholders below.
+The product uses `frontend-material/` and `backend/`. The original `frontend/` is retained for upstream merges and comparisons. M3 builds and CI work without it.
+
+### Build from source with Docker Compose
+
+Use the `mailflow-m3` branch or a checkout containing the tested component pair in the M3 release notes. On a fresh install, copy [`.env.example`](.env.example) to `.env`. Set `APP_URL` to your public HTTPS URL and generate separate `SESSION_SECRET`, `DB_PASSWORD` and `ENCRYPTION_KEY` values as described there. Keep your existing project name, environment, database, certificates and encryption key on upgrades.
 
 ```sh
-repo=https://github.com/sekkamoyou/mailflow-m3
-FRONTEND_TAG='<frontend-tag>'
-BACKEND_TAG='<backend-tag>'
-
-git clone --branch "$BACKEND_TAG" "${repo}.git" mailflow-m3
+git clone --branch mailflow-m3 https://github.com/sekkamoyou/mailflow-m3.git
 cd mailflow-m3
-git worktree add --detach ../mailflow-m3-frontend "$FRONTEND_TAG"
-
-FRONTEND_DIR=../mailflow-m3-frontend/frontend-material
-FRONTEND_SHA="$(git rev-parse "${FRONTEND_TAG}^{commit}")"
-BACKEND_SHA="$(git rev-parse HEAD)"
-export VITE_FRONTEND_SOURCE_URL="$repo/tree/$FRONTEND_SHA/frontend-material"
-export VITE_BACKEND_SOURCE_URL="$repo/tree/$BACKEND_SHA/backend"
+# Configure .env before starting the services.
+repo=https://github.com/sekkamoyou/mailflow-m3
+export GIT_SHA="$(git rev-parse HEAD)"
+export VITE_FRONTEND_SOURCE_URL="$repo/tree/$GIT_SHA/frontend-material"
+export VITE_BACKEND_SOURCE_URL="$repo/tree/$GIT_SHA/backend"
+docker compose -p mailflow-m3 up -d --build --wait
 ```
 
-### Docker Compose
+The root stack builds M3 with Caddy and starts the backend and PostgreSQL. Open `APP_URL` and register the first administrator. Caddy serves HTTPS on `APP_PORT` (443) using `certs/cert.pem` and `certs/key.pem` or a generated certificate. For Let's Encrypt set `TLS_MODE=letsencrypt`, `DOMAIN` and optionally `ACME_EMAIL`, and make ports 80 and 443 reachable. For a TLS-terminating proxy set `TLS_MODE=off` and restrict access to `APP_HTTP_PORT` (80). Follow the proxy and `TRUST_PROXY_HOPS` instructions in [`.env.example`](.env.example).
 
-For a fresh install, copy [`.env.example`](.env.example) to `.env`. Set `APP_URL` to the public HTTPS address, such as `https://mail.example.com`, and generate `SESSION_SECRET`, `DB_PASSWORD`, and `ENCRYPTION_KEY` as described in the example file. Keep the existing `.env` and database when updating an installation.
+### Standalone nginx behind a reverse proxy
+
+As an alternative to the root Caddy service, start only the backend and its database, then build the standalone M3 web service. Use the same environment and source links as above.
 
 ```sh
-GIT_SHA="$BACKEND_SHA" docker compose -p mailflow-m3 up -d --build --wait backend
-GIT_SHA="$FRONTEND_SHA" MAILFLOW_NETWORK=mailflow-m3_mailflow \
-  docker compose --env-file .env -p mailflow-m3-ui \
-  -f "$FRONTEND_DIR/compose.material.yml" up -d --build
+docker compose -p mailflow-m3 up -d --build --wait backend
+MAILFLOW_NETWORK=mailflow-m3_mailflow docker compose --env-file .env -p mailflow-m3-ui \
+  -f frontend-material/compose.material.yml up -d --build
 ```
 
-Point a same-host HTTPS reverse proxy to `http://127.0.0.1:8084`. Forward the public host and `X-Forwarded-Proto: https`, and enable WebSocket forwarding. The M3 frontend proxies backend routes over the shared Docker network.
+Point a same-host HTTPS proxy at `http://127.0.0.1:8084`. Forward the public host and `X-Forwarded-Proto: https`, and enable WebSocket forwarding. For independently checked-out releases, run the backend command from the backend checkout and pass the web checkout's `compose.material.yml` path to the second command. Set `BACKEND_SHA`, `VITE_BUILD_SHA` and the two source URLs to the respective revisions.
+
+### GHCR images
+
+Use [docker-compose.ghcr.yml](docker-compose.ghcr.yml) only when the M3 release notes confirm that both images are available. Set `M3_FRONTEND_TAG` and `M3_BACKEND_TAG` in `.env` to the exact published pair. Compose requires both values. The image repositories are `ghcr.io/sekkamoyou/mailflow-m3-frontend` and `ghcr.io/sekkamoyou/mailflow-m3-backend`.
+
+```sh
+docker compose -p mailflow-m3 -f docker-compose.ghcr.yml pull
+docker compose -p mailflow-m3 -f docker-compose.ghcr.yml up -d --wait
+```
 
 ### Native install
 
-Follow the native setup instructions for the upstream version linked in the selected M3 backend release notes. That guide covers system dependencies, PostgreSQL, and backend environment settings. Build the M3 frontend with the Node.js version listed in the [frontend build guide](frontend-material/README.md#build-and-run).
+Follow the system and database setup in the upstream guide for the backend version in the M3 release notes. From a compatible checkout with the source variables above, build the [M3 web app](frontend-material/README.md#build-and-run) and package the backend.
 
 ```sh
-(cd "$FRONTEND_DIR" && npm ci && VITE_BUILD_SHA="$FRONTEND_SHA" npm run build)
-contrib/package-backend.sh "$BACKEND_SHA" > backend.tgz
+(cd frontend-material && npm ci && VITE_BUILD_SHA="${VITE_BUILD_SHA:-$GIT_SHA}" npm run build)
+contrib/package-backend.sh "${BACKEND_SHA:-$GIT_SHA}" > backend.tgz
 ```
 
-Extract the backend archive into the installation directory and run `npm ci --omit=dev` from its `backend/` directory. The archive includes `backend/build.env` with the packaged commit as `BUILD_SHA`. Follow the setup instructions in the [systemd service](contrib/mailflow.service) to start the backend with that build hash and the existing application configuration.
-
-Serve `$FRONTEND_DIR/dist/` with a reverse proxy and follow the [frontend guide](frontend-material/README.md#build-and-run) for backend routes.
+Extract the archive into the installation directory and run `npm ci --omit=dev` in its `backend/` directory. The archive includes `backend/build.env` with the packaged commit as `BUILD_SHA`. Follow the [systemd service](contrib/mailflow.service) instructions and serve `frontend-material/dist/` with the [nginx example](contrib/nginx.conf).
 
 ## Versions and build information
 
-- **Frontend** — Release tags use `vMAJOR.MINOR.PATCH`. **Settings → About** shows the package version and the short build hash derived from `VITE_BUILD_SHA`.
-- **Backend** — Release tags append `-m3` to the full upstream tag. **Settings → About** displays the version with the fork suffix and the first seven characters of the SHA reported by `/api/version`.
-- **Source links** — **Settings → About** uses the two source URLs set at frontend build time. Point each URL to the exact deployed revision and refresh the relevant link when a deployment changes it.
+- M3 web uses `vX.Y.Z` or `vX.Y.Z-m3` when upstream already owns the tag. Update the web package and its lockfile root versions together. Preserve existing tags, including upstream `v0.9.0`.
+- The backend uses `backend-<shortsha>`. Its package follows the upstream version. Settings → About appends `-m3` and shows the two build hashes and source links.
+- Run `scripts/release.sh` on a clean `mailflow-m3` checkout to preview tag names. Run `scripts/release.sh --verify "$M3_FRONTEND_TAG" "$M3_BACKEND_TAG"` with both existing tags available locally. Both commands are read-only.
+- After M3 CI passes, maintainers can manually run **Publish MailFlow M3 images** on `mailflow-m3` with the verified pair. Each tag must point into the branch history and its component must match the checked-out tree. The workflow publishes the two explicit tags only. Use a new web version when changing the backend source link baked into a published web image. There is no automatic `latest`, native app publishing or deployment.
 
 ## License and third-party notices
 
@@ -100,7 +108,7 @@ MailFlow M3 is distributed under the [GNU Affero General Public License v3](LICE
 
 ## Upstream MailFlow reference
 
-The [upstream repository](https://github.com/maathimself/mailflow) maintains the original MailFlow documentation.
+The following archived [upstream documentation](https://github.com/maathimself/mailflow) describes the original project, including its own images and native apps. For this fork use [Run MailFlow M3](#run-mailflow-m3) above.
 
 <details>
 <summary>Show upstream MailFlow documentation</summary>

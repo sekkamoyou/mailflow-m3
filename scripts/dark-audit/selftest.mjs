@@ -137,9 +137,9 @@ export async function runSelftest() {
     assert.ok(stats.blocked > 0, 'the fixtures do make requests');
     assert.equal(stats.served + stats.proxied + stats.blocked, stats.requests, 'every request is the harness, the stand-in image proxy, or blocked');
     assert.deepEqual([...stats.servedPaths].sort(), [
-      '/frontend/src/utils/darkBody.js', '/frontend/src/utils/darkImages.js', '/frontend/src/utils/darkRecolor.js',
-      '/frontend/src/utils/emailContrast.js', '/frontend/src/utils/emailFrameDoc.js', '/frontend/src/utils/emailFrameHeight.js',
-      '/frontend/src/utils/oklch.js', '/frontend/src/utils/remoteImagePolicy.js', '/scripts/dark-audit/harness.html',
+      '/frontend-material/src/utils/darkBody.js', '/frontend-material/src/utils/darkImages.js', '/frontend-material/src/utils/darkRecolor.js',
+      '/frontend-material/src/utils/emailContrast.js', '/frontend-material/src/utils/emailFrameDoc.js', '/frontend-material/src/utils/emailFrameHeight.js',
+      '/frontend-material/src/utils/frameLazyImages.js', '/frontend-material/src/utils/oklch.js', '/frontend-material/src/utils/remoteImagePolicy.js', '/scripts/dark-audit/harness.html',
     ], 'only the harness page and the reader modules it imports are served');
 
     const m = (key, mode) => results[key].modes[mode];

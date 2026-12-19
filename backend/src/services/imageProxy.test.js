@@ -18,10 +18,10 @@ describe('imageProxyPath', () => {
   });
 });
 
-// The frontend turns proxy URLs back into the email's own references for replies and forwards
-// (frontend utils/imageProxy.js). The two packages must agree on the format.
-it('is reversed exactly by the frontend', async () => {
-  const { unproxyImages } = await import('../../../frontend/src/utils/imageProxy.js');
+// The M3 frontend turns proxy URLs back into the email's own references for replies and forwards
+// (frontend-material/src/utils/imageProxy.js). The two packages must agree on the format.
+it('is reversed exactly by the M3 frontend', async () => {
+  const { unproxyImages } = await import('../../../frontend-material/src/utils/imageProxy.js');
   const id = '4d479e4f-9b21-4013-9c07-3fbc35f275b1';
   for (const raw of ['https://img.example/a.png?x=1&amp;y=2', ' //img.example/b.png', "https://img.example/a(1)'*!.png", 'https://img.example/ünï cødé.png']) {
     const html = `<img src="${raw}"><style>.a{background:url('${raw}')}</style>`;

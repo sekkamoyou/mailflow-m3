@@ -9,7 +9,7 @@ vi.mock('../middleware/auth.js', () => ({
 }));
 
 import express from 'express';
-import { openReplyFromMessage } from '../../../frontend/src/utils/composeFromMessage.js';
+import { openReplyFromMessage } from '../../../frontend-material/src/utils/composeFromMessage.js';
 import searchRoutes from './search.js';
 import { query } from '../services/db.js';
 

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import express from 'express';
 import { parseTrustProxyHops } from './trustProxy.js';
 
-// The frontend (frontend/caddy/Caddyfile) appends the address of whoever connected to it to
+// The frontend (frontend-material/caddy/Caddyfile) appends the address of whoever connected to it to
 // X-Forwarded-For. Behind a reverse proxy of the operator's own, that is the proxy, which has
 // already set the header to the client's address.
 const PROXY = '172.18.0.5';

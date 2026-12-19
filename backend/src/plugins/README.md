@@ -22,8 +22,8 @@ is proven.
 | Backend plugin code | `backend/src/plugins/<name>/` |
 | Backend capability surface (the ONLY core import a plugin may use) | `backend/src/plugins/api.js` |
 | Import-boundary lint rule | `backend/eslint.plugins-boundary.js` (`npm run lint:plugins`) |
-| Frontend plugin code | `frontend/src/plugins/<name>/` |
-| Frontend slot registry | `frontend/src/plugins/registry.js`, `PluginSlot.jsx`, `events.js` |
+| Frontend plugin code | `frontend-material/src/plugins/<name>/` |
+| Frontend slot registry | `frontend-material/src/plugins/registry.js`, `PluginSlot.jsx`, `events.js` |
 
 ---
 
@@ -109,7 +109,7 @@ on user deletion; account removal does not cascade account-scoped keys in `plugi
 ## Frontend
 
 Core carries no plugin-specific UI code. A plugin registers into a small in-process registry
-(imported once at startup via `frontend/src/plugins/index.js`), activation-gated on
+(imported once at startup via `frontend-material/src/plugins/index.js`), activation-gated on
 `store.enabledPlugins`:
 
 - `registerSlot(name, { pluginId, isActive?, render })` — render UI at a core seam (`right-sidebar`,

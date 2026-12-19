@@ -29,7 +29,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium, firefox, webkit } from 'playwright';
-import { summarize, compareWithLight } from '../../frontend/src/utils/emailContrast.js';
+import { summarize, compareWithLight } from '../../frontend-material/src/utils/emailContrast.js';
 import { PREPARED } from './prepare.mjs';
 
 export const WIDTH = 720;
@@ -37,7 +37,7 @@ export const DARK_MODES = ['naive', 'sender', 'recolor', 'auto'];
 const HOST = 'harness.mailflow.invalid';
 const REPO = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 // The only paths the harness host answers; anything else on it is blocked like any other request.
-const SERVED = /^\/(scripts\/dark-audit\/harness\.html|frontend\/src\/utils\/[A-Za-z]+\.js)$/;
+const SERVED = /^\/(scripts\/dark-audit\/harness\.html|frontend-material\/src\/utils\/[A-Za-z]+\.js)$/;
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript' };
 
 export const applies = (email, mode) => !email.lightOnly && (mode !== 'sender' || Boolean(email.darkCss));

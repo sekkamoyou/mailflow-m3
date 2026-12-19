@@ -46,7 +46,7 @@ describe('POST /api/totp/disable', () => {
   const tokensRevoked = () => query.mock.calls.some(([sql]) => sql === "DELETE FROM api_tokens WHERE user_id = $1 AND confirmed_with = 'totp'");
 
   it('refuses a wrong password with 403, not the 401 the client takes for a lost session', async () => {
-    // request() in frontend/src/utils/api.js signs the browser out on any 401 outside
+    // request() in frontend-material/src/utils/api.js signs the browser out on any 401 outside
     // /auth/, so a mistyped password here dropped a signed-in user to the login page.
     const res = await disable('wrong password');
 

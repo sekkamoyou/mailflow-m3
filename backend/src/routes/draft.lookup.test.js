@@ -8,7 +8,7 @@ vi.mock('../index.js', () => ({ imapManager }));
 import express from 'express';
 import routes from './draft.js';
 import { query } from '../services/db.js';
-import { savedDraftToComposeData } from '../../../frontend/src/utils/openSavedDraft.js';
+import { savedDraftToComposeData } from '../../../frontend-material/src/utils/openSavedDraft.js';
 import { remoteImageRefs } from '../services/emailSanitizer.js';
 
 const ID = '11111111-1111-4111-8111-111111111111';

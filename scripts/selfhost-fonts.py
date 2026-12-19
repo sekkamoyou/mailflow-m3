@@ -5,7 +5,7 @@ requests at runtime.
 
 Reads the query manifest (scripts/fonts.manifest), fetches Google's css2 for each with a
 browser User-Agent (to get woff2 + per-subset @font-face), downloads every referenced
-woff2 into frontend/public/fonts/, descriptor-dedups the @font-face blocks, prunes any
+woff2 into frontend-material/public/fonts/, descriptor-dedups the @font-face blocks, prunes any
 orphaned woff2, and writes public/fonts/fonts.css with src rewritten to same-origin
 /fonts/. index.html loads that stylesheet; fonts.js only swaps CSS variables.
 
@@ -15,7 +15,7 @@ Safe: aborts without touching files if the fetch yields an implausibly small res
 import re, os, time, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.normpath(os.path.join(HERE, "..", "frontend"))
+ROOT = os.path.normpath(os.path.join(HERE, "..", "frontend-material"))
 OUT_DIR = os.path.join(ROOT, "public", "fonts")
 CSS_OUT = os.path.join(OUT_DIR, "fonts.css")
 MANIFEST = os.path.join(HERE, "fonts.manifest")

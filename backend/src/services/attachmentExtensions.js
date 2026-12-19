@@ -1,6 +1,6 @@
 // Attachment file extensions by risk tier. This is the canonical list. The message pane's download
-// warning keeps a bundled copy in frontend/src/utils/attachmentExtensions.js, because the frontend image
-// flattens frontend/ into /app and cannot import from here; attachmentExtensions.test.js fails CI when
+// warning keeps a bundled copy in frontend-material/src/utils/attachmentExtensions.js, because the frontend image
+// flattens frontend-material/ into /app and cannot import from here; attachmentExtensions.test.js fails CI when
 // the two differ.
 //
 //   BLOCK  — run code, install something or hand over the machine when opened

@@ -14,10 +14,10 @@
 <body>
 <iframe id="frame" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"></iframe>
 <script type="module">
-import { buildFrameDoc, DARK_DEFAULTS, SCALE_WRAPPER } from '/frontend/src/utils/emailFrameDoc.js';
-import { applyDarkBody, restoreBody } from '/frontend/src/utils/darkBody.js';
-import { measureTextContrast } from '/frontend/src/utils/emailContrast.js';
-import { measureContentHeight, forceEagerImages, pinFrameRoot, createScrollExpander } from '/frontend/src/utils/emailFrameHeight.js';
+import { buildFrameDoc, DARK_DEFAULTS, SCALE_WRAPPER } from '/frontend-material/src/utils/emailFrameDoc.js';
+import { applyDarkBody, restoreBody } from '/frontend-material/src/utils/darkBody.js';
+import { measureTextContrast } from '/frontend-material/src/utils/emailContrast.js';
+import { measureContentHeight, forceEagerImages, pinFrameRoot, createScrollExpander } from '/frontend-material/src/utils/emailFrameHeight.js';
 
 const frame = document.getElementById('frame');
 const MAX_HEIGHT = 1400;

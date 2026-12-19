@@ -5,12 +5,17 @@ services:
   # certificate (or yours in ./certs) and HTTP on APP_HTTP_PORT for a reverse proxy in
   # front; Let's Encrypt for DOMAIN; or HTTP only.
   frontend:
+    image: mailflow-m3-frontend:local
+    pull_policy: never
     build:
-      context: .
-      dockerfile: frontend/Dockerfile
+      context: ./frontend-material
+      dockerfile: Dockerfile
+      target: caddy-runtime
       args:
-        VITE_BUILD_SHA: ${GIT_SHA:-dev}
+        VITE_BUILD_SHA: ${VITE_BUILD_SHA:-${GIT_SHA:-dev}}
         VITE_EMAIL_DIV_RENDER: ${VITE_EMAIL_DIV_RENDER:-false}
+        VITE_FRONTEND_SOURCE_URL: ${VITE_FRONTEND_SOURCE_URL:-}
+        VITE_BACKEND_SOURCE_URL: ${VITE_BACKEND_SOURCE_URL:-}
         FRONTEND_BASE: ${FRONTEND_BASE:-caddy:2-alpine}
     container_name: mailflow-frontend
     restart: unless-stopped
@@ -44,11 +49,13 @@ services:
 
   # ── Backend API ──────────────────────────────────────────────────────────────
   backend:
+    image: mailflow-m3-backend:local
+    pull_policy: never
     build:
       context: .
       dockerfile: backend/Dockerfile
       args:
-        BUILD_SHA: ${GIT_SHA:-dev}
+        BUILD_SHA: ${BACKEND_SHA:-${GIT_SHA:-dev}}
     container_name: mailflow-backend
     restart: unless-stopped
     # Room for a send in flight to finish on a restart (the backend waits up to 25 s).
