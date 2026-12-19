@@ -233,6 +233,26 @@ describe('writeBackup', () => {
     expect(JSON.parse(insert.params[0])).toEqual(accounts);
   });
 
+  it('restores translations after messages only in full backups', async () => {
+    const table = 'message_body_translations';
+    const translation = { message_id: 'm1', language: 'ko', source_hash: 'a'.repeat(64), segments: '["제목","본문"]', translated: 'true' };
+    const schema = {
+      tables: [...PRESENT, table],
+      columns: { ...COLUMNS, [table]: ['message_id', 'language', 'source_hash', { name: 'segments', type: 'jsonb' }, 'translated'] },
+      foreignKeys: [...FKS, fk(table, 'messages')],
+    };
+    const source = () => restoreClient({ ...schema, data: { ...data, [table]: [translation] } });
+    const setup = await backupLines(source(), 'setup');
+    expect(setup.lines[0].tables).not.toContain(table);
+    const full = await backupLines(source(), 'full');
+    const target = restoreClient(schema);
+    await restoreBackup(target, Readable.from([full.gz]));
+    const writes = inserts(target);
+    expect(writes.at(-2).text).toContain('INSERT INTO "messages"');
+    expect(writes.at(-1).text).toContain('INSERT INTO "message_body_translations"');
+    expect(JSON.parse(writes.at(-1).params[0])).toEqual([translation]);
+  });
+
   it('adds the mail cache to a full backup, after the tables it references', async () => {
     const { lines } = await backupLines(restoreClient({ data }), 'full');
     expect(lines[0].scope).toBe('full');
