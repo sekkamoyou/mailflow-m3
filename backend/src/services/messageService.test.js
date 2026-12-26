@@ -194,20 +194,19 @@ describe('listMessages — total count selection', () => {
   });
 });
 
-// Threaded mode: 4 query calls — accounts, folder cache, thread CTE, thread count
+// Threaded pages get the total with the rows, after resolving the account scope.
 describe('listMessages — threaded mode', () => {
   it('returns thread count as total, ignoring the cached folder count', async () => {
     query
       .mockResolvedValueOnce({ rows: [{ id: 'acc-1' }] })                       // accounts
-      .mockResolvedValueOnce({ rows: [{ total_count: 99, unread_count: 2 }] })  // folder cache (not used)
-      .mockResolvedValueOnce({ rows: [{ id: 'msg-1' }] })                       // thread CTE
-      .mockResolvedValueOnce({ rows: [{ total: 5 }] });                          // thread count
+      .mockResolvedValueOnce({ rows: [{ id: 'msg-1', thread_total: 5 }] });
 
     const result = await listMessages({ userId: 'user-1', accountId: 'acc-1', threaded: 'true' });
 
     expect(result.total).toBe(5);
     expect(result.threaded).toBe(true);
-    expect(result.messages).toHaveLength(1);
+    expect(result.messages).toEqual([{ id: 'msg-1' }]);
+    expect(query).toHaveBeenCalledTimes(2);
   });
 
   it('counts a thread message per account, not per Message-ID (#476)', async () => {
@@ -217,13 +216,11 @@ describe('listMessages — threaded mode', () => {
     // message_count 1 to 2 while the same-account Sent twin still collapses.
     query
       .mockResolvedValueOnce({ rows: [{ id: 'acc-1' }] })
-      .mockResolvedValueOnce({ rows: [{ total_count: 10, unread_count: 0 }] })
-      .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [{ total: 0 }] });
+      .mockResolvedValueOnce({ rows: [] });
 
     await listMessages({ userId: 'user-1', accountId: 'acc-1', folder: 'INBOX', threaded: 'true' });
 
-    const cteSql = query.mock.calls[2][0];
+    const cteSql = query.mock.calls[1][0];
     expect(cteSql).toContain('COUNT(DISTINCT (m.account_id, m.message_id))');
     expect(cteSql).not.toContain('COUNT(DISTINCT m.message_id)');
   });
@@ -231,13 +228,11 @@ describe('listMessages — threaded mode', () => {
   it('keeps the per-thread message rows scoped per account so both copies survive (#476)', async () => {
     query
       .mockResolvedValueOnce({ rows: [{ id: 'acc-1' }] })
-      .mockResolvedValueOnce({ rows: [{ total_count: 10, unread_count: 0 }] })
-      .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [{ total: 0 }] });
+      .mockResolvedValueOnce({ rows: [] });
 
     await listMessages({ userId: 'user-1', accountId: 'acc-1', folder: 'INBOX', threaded: 'true' });
 
-    expect(query.mock.calls[2][0]).toContain('DISTINCT ON (m.account_id, m.thread_key, m.message_id)');
+    expect(query.mock.calls[1][0]).toContain('DISTINCT ON (m.account_id, m.thread_key, m.message_id)');
   });
 
   // #576: the badge counts the thread across folders so it matches the thread route, which
@@ -247,13 +242,11 @@ describe('listMessages — threaded mode', () => {
   it('counts thread messages across all folders for a specific account INBOX (#576)', async () => {
     query
       .mockResolvedValueOnce({ rows: [{ id: 'acc-1' }] })
-      .mockResolvedValueOnce({ rows: [{ total_count: 10, unread_count: 0 }] })
-      .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [{ total: 0 }] });
+      .mockResolvedValueOnce({ rows: [] });
 
     await listMessages({ userId: 'user-1', accountId: 'acc-1', folder: 'INBOX', threaded: 'true' });
 
-    const totals = threadTotalsSql(query.mock.calls[2][0]);
+    const totals = threadTotalsSql(query.mock.calls[1][0]);
     expect(totals).toContain('COUNT(DISTINCT (m.account_id, m.message_id))');
     expect(totals).not.toMatch(/folder\s*=/);
   });
@@ -261,13 +254,11 @@ describe('listMessages — threaded mode', () => {
   it('counts thread messages across all folders when viewing a non-INBOX folder', async () => {
     query
       .mockResolvedValueOnce({ rows: [{ id: 'acc-1' }] })
-      .mockResolvedValueOnce({ rows: [{ total_count: 10, unread_count: 0 }] })
-      .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [{ total: 0 }] });
+      .mockResolvedValueOnce({ rows: [] });
 
     await listMessages({ userId: 'user-1', accountId: 'acc-1', folder: 'Sent', threaded: 'true' });
 
-    const totals = threadTotalsSql(query.mock.calls[2][0]);
+    const totals = threadTotalsSql(query.mock.calls[1][0]);
     expect(totals).toContain('COUNT(DISTINCT (m.account_id, m.message_id))');
     expect(totals).not.toMatch(/folder\s*=/);
   });
@@ -275,13 +266,11 @@ describe('listMessages — threaded mode', () => {
   it('counts thread messages across all folders for the unified inbox threaded view (#576)', async () => {
     query
       .mockResolvedValueOnce({ rows: [{ id: 'acc-1' }, { id: 'acc-2' }] })
-      .mockResolvedValueOnce({ rows: [{ n: 20 }] })
-      .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [{ total: 0 }] });
+      .mockResolvedValueOnce({ rows: [] });
 
     await listMessages({ userId: 'user-1', threaded: 'true' });
 
-    const sql = query.mock.calls[2][0];
+    const sql = query.mock.calls[1][0];
     const totals = threadTotalsSql(sql);
     expect(totals).toContain('COUNT(DISTINCT (m.account_id, m.message_id))');
     expect(totals).not.toMatch(/folder\s*=/);
@@ -305,13 +294,11 @@ describe('listMessages — message shape', () => {
   it('selects delivery_addresses in the threaded query', async () => {
     query
       .mockResolvedValueOnce({ rows: [{ id: 'acc-1' }] })
-      .mockResolvedValueOnce({ rows: [{ total_count: 1, unread_count: 0 }] })
-      .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [{ total: 0 }] });
+      .mockResolvedValueOnce({ rows: [] });
 
     await listMessages({ userId: 'user-1', accountId: 'acc-1', threaded: 'true' });
 
-    expect(query.mock.calls[2][0]).toContain('delivery_addresses');
+    expect(query.mock.calls[1][0]).toContain('delivery_addresses');
   });
 });
 
@@ -332,14 +319,11 @@ describe('listMessages — ghost row suppression (#407)', () => {
   it('excludes hollow placeholder rows in the threaded query too (consistent pagination)', async () => {
     query
       .mockResolvedValueOnce({ rows: [{ id: 'acc-1' }] })
-      .mockResolvedValueOnce({ rows: [{ total_count: 1, unread_count: 0 }] })
-      .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [{ total: 0 }] });
+      .mockResolvedValueOnce({ rows: [] });
 
     await listMessages({ userId: 'user-1', accountId: 'acc-1', threaded: 'true' });
 
-    // CTE (call 2) and thread-count (call 3) both share `where`, so both exclude ghosts.
-    expect(query.mock.calls[2][0]).toContain('NOT (m.message_id IS NULL');
-    expect(query.mock.calls[3][0]).toContain('NOT (m.message_id IS NULL');
+    expect(query.mock.calls[1][0]).toContain('NOT (m.message_id IS NULL');
+    expect(query.mock.calls[1][0]).toContain('COUNT(*) OVER ()');
   });
 });

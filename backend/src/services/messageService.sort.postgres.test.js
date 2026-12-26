@@ -163,6 +163,20 @@ describe.skipIf(!process.env.MAILFLOW_TEST_DATABASE_URL)('list sort PostgreSQL',
       expect(await threads({ sort: 'subject', dir: 'desc' })).toEqual(['C', 'A', 'B']);
     });
 
+    it('gets the full count with a partial page and keeps it past the last page', async () => {
+      await seedThreads();
+      const list = offset => listMessages({ userId: 'owner', accountId: account, threaded: true, limit: 2, offset });
+      query.mockClear();
+      const last = await list(2);
+      expect(last.total).toBe(3);
+      expect(last.messages.map(m => m.thread_id)).toEqual(['C']);
+      expect(last.messages[0]).not.toHaveProperty('thread_total');
+      expect(query).toHaveBeenCalledTimes(2); // account scope and page
+      expect(await list(4)).toMatchObject({ total: 3, messages: [] });
+      await database.query('TRUNCATE messages');
+      expect(await list(0)).toMatchObject({ total: 0, messages: [] });
+    });
+
     it('pages in the same order', async () => {
       await seedThreads();
       const first = await threads({ sort: 'subject', dir: 'asc', limit: 2, offset: 0 });

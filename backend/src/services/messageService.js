@@ -47,14 +47,14 @@ const OPENER_SQL = {
 function listOrderSql({ sort, dir, starredFirst, threaded }) {
   const d = dir === 'asc' ? 'ASC' : 'DESC';
   const keys = [];
-  if (starredFirst) keys.push(threaded ? 'bool_or(m.is_starred) DESC' : 'm.is_starred DESC');
+  if (starredFirst) keys.push(threaded ? 'pt.any_starred DESC' : 'm.is_starred DESC');
   if (sort === 'from' || sort === 'subject') {
-    keys.push(`${threaded ? OPENER_SQL[sort] : sort === 'from' ? SENDER_SQL : SUBJECT_SQL} ${d} NULLS LAST`);
-    keys.push(threaded ? 'MAX(m.date) DESC' : 'm.date DESC');
+    keys.push(`${threaded ? 'pt.opener' : sort === 'from' ? SENDER_SQL : SUBJECT_SQL} ${d} NULLS LAST`);
+    keys.push(threaded ? 'pt.latest DESC' : 'm.date DESC');
   } else {
-    keys.push(threaded ? `MAX(m.date) ${d}` : `m.date ${d}`);
+    keys.push(threaded ? `pt.latest ${d}` : `m.date ${d}`);
   }
-  keys.push(threaded ? 'm.thread_key' : 'm.id');
+  keys.push(threaded ? 'pt.thread_id' : 'm.id');
   return keys.join(', ');
 }
 
@@ -142,70 +142,28 @@ export async function listMessages({ userId, accountId, folder = 'INBOX', limit 
   const safeLimit  = Math.min(Math.max(parseInt(limit)  || 50, 1), 500);
   const safeOffset = Math.max(parseInt(offset) || 0, 0);
 
-  let total = 0;
-  try {
-    if (safeCategory && !isSnoozedView) {
-      // A category tab lists only that category's mail; the folder's counts are of all its mail,
-      // so the list offered pages, or a "Load more", with nothing on them (#611). Counted by
-      // row, as the threaded list is.
-      const r = await query(`SELECT COUNT(*)::int AS n FROM messages m WHERE ${where}`, values);
-      total = r.rows[0]?.n ?? 0;
-    } else if (isSpecificAccount) {
-      const r = await query(
-        'SELECT total_count, unread_count FROM folders WHERE account_id = $1 AND path = $2',
-        [accountId, folder]
-      );
-      if (r.rows.length) {
-        total = isUnreadOnly ? (r.rows[0].unread_count ?? 0) : (r.rows[0].total_count ?? 0);
-      }
-    } else if (roleFolders) {
-      const r = await query(
-        `SELECT COALESCE(SUM(${isUnreadOnly ? 'f.unread_count' : 'f.total_count'}), 0)::int AS n
-           FROM folders f
-           JOIN unnest($1::uuid[], $2::text[]) AS rf(account_id, path)
-             ON f.account_id = rf.account_id AND f.path = rf.path`,
-        [roleFolders.map(f => f.accountId), roleFolders.map(f => f.path)]
-      );
-      total = r.rows[0]?.n ?? 0;
-    } else {
-      const unifiedPath = isSnoozedView ? SNOOZED_FOLDER : 'INBOX';
-      // Snoozed mail outside the folder named Snoozed is counted by row, as it is listed: the count
-      // of the folder it is in takes in that folder's other mail too.
-      const plusSnoozedElsewhere = isSnoozedView
-        ? ' + (SELECT COUNT(*)::int FROM messages m WHERE m.account_id = ANY($1) AND m.folder <> $2'
-          + ` AND m.is_deleted = false${isUnreadOnly ? ' AND m.is_read = false' : ''} AND ${snoozedElsewhereSql('$1')})`
-        : '';
-      const r = isUnreadOnly
-        ? await query(
-            `SELECT COALESCE(SUM(unread_count), 0)::int${plusSnoozedElsewhere} AS n FROM folders WHERE account_id = ANY($1) AND path = $2`,
-            [scopedAccountIds, unifiedPath]
-          )
-        : await query(
-            `SELECT COALESCE(SUM(total_count), 0)::int${plusSnoozedElsewhere} AS n FROM folders WHERE account_id = ANY($1) AND path = $2`,
-            [scopedAccountIds, unifiedPath]
-          );
-      total = r.rows[0]?.n ?? 0;
-    }
-  } catch {
-    total = 0;
-  }
-
   if (!isSnoozedView && (threaded === 'true' || threaded === true)) {
-    const filterValues = [...values];
     const threadAccountParam = isSpecificAccount ? [resolvedAccountId] : scopedAccountIds;
 
+    const threadOrder = listOrderSql({ ...order, threaded: true });
     const threadResult = await query(`
-      WITH paged_threads AS (
+      WITH grouped_threads AS (
         SELECT m.thread_key AS thread_id,
-               -- Starred on top orders by any starred message (listOrderSql); see others_starred.
+               -- Count grouped conversations before paging, from this same snapshot.
+               COUNT(*) OVER ()::int AS thread_total,
                COUNT(*) FILTER (WHERE m.is_starred)::int AS starred_count,
-               -- The page's own order, which the rows are returned in at the end.
-               ROW_NUMBER() OVER (ORDER BY ${listOrderSql({ ...order, threaded: true })}) AS pos
+               MAX(m.date) AS latest
+               ${order.starredFirst ? ', bool_or(m.is_starred) AS any_starred' : ''}
+               ${OPENER_SQL[order.sort] ? `, ${OPENER_SQL[order.sort]} AS opener` : ''}
         FROM messages m
         WHERE ${where}
         GROUP BY m.thread_key
-        -- thread_key breaks exact date ties so paging is stable (see the flat query).
-        ORDER BY ${listOrderSql({ ...order, threaded: true })}
+      ),
+      paged_threads AS (
+        -- Let LIMIT bound the sort instead of numbering the entire mailbox. Reuse
+        -- these exact sort keys after joining the page to its representative rows.
+        SELECT * FROM grouped_threads pt
+        ORDER BY ${threadOrder}
         LIMIT $${p + 1} OFFSET $${p + 2}
       ),
       deduped AS MATERIALIZED (
@@ -271,7 +229,7 @@ export async function listMessages({ userId, accountId, folder = 'INBOX', limit 
         FROM deduped d
         LEFT JOIN thread_totals tt ON tt.thread_id = d.thread_id
       )
-      SELECT id, uid, folder, message_id, thread_id, thread_subject AS subject,
+      SELECT pt.thread_total, id, uid, folder, message_id, thread_id, thread_subject AS subject,
              thread_from_name AS from_name, thread_from_email AS from_email,
              from_name AS reply_from_name, from_email AS reply_from_email, subject AS reply_subject,
              to_addresses, cc_addresses, reply_to, in_reply_to, thread_references,
@@ -287,27 +245,91 @@ export async function listMessages({ userId, accountId, folder = 'INBOX', limit 
       FROM ranked
       JOIN paged_threads pt USING (thread_id)
       WHERE rn = 1
-      ORDER BY pt.pos
-    `, [...filterValues, threadAccountParam, safeLimit, safeOffset]);
+      ORDER BY ${threadOrder}
+    `, [...values, threadAccountParam, safeLimit, safeOffset]);
 
-    const threadCountResult = await query(`
-      SELECT COUNT(DISTINCT m.thread_key)::int AS total
-      FROM messages m
-      WHERE ${where}
-    `, filterValues);
+    // An offset past the end has no row to carry the total. Only then count separately.
+    let total = threadResult.rows[0]?.thread_total ?? 0;
+    if (safeOffset > 0 && !threadResult.rows.length) {
+      const count = await query(`
+        SELECT COUNT(DISTINCT m.thread_key)::int AS total
+        FROM messages m
+        WHERE ${where}
+      `, values);
+      total = count.rows[0].total;
+    }
+
+    for (const row of threadResult.rows) delete row.thread_total;
 
     return {
       messages: threadResult.rows,
-      total: threadCountResult.rows[0]?.total ?? 0,
+      total,
       threaded: true,
       resolvedAccountId,
       ...(roleFolders ? { roleFolders } : {}),
     };
   }
 
+  let total = 0;
+  try {
+    if (safeCategory && !isSnoozedView) {
+      // A category tab lists only that category's mail; the folder's counts are of all its mail,
+      // so the list offered pages, or a "Load more", with nothing on them (#611). Counted by
+      // row, as the threaded list is.
+      const r = await query(`SELECT COUNT(*)::int AS n FROM messages m WHERE ${where}`, values);
+      total = r.rows[0]?.n ?? 0;
+    } else if (isSpecificAccount) {
+      const r = await query(
+        'SELECT total_count, unread_count FROM folders WHERE account_id = $1 AND path = $2',
+        [accountId, folder]
+      );
+      if (r.rows.length) {
+        total = isUnreadOnly ? (r.rows[0].unread_count ?? 0) : (r.rows[0].total_count ?? 0);
+      }
+    } else if (roleFolders) {
+      const r = await query(
+        `SELECT COALESCE(SUM(${isUnreadOnly ? 'f.unread_count' : 'f.total_count'}), 0)::int AS n
+           FROM folders f
+           JOIN unnest($1::uuid[], $2::text[]) AS rf(account_id, path)
+             ON f.account_id = rf.account_id AND f.path = rf.path`,
+        [roleFolders.map(f => f.accountId), roleFolders.map(f => f.path)]
+      );
+      total = r.rows[0]?.n ?? 0;
+    } else {
+      const unifiedPath = isSnoozedView ? SNOOZED_FOLDER : 'INBOX';
+      // Snoozed mail outside the folder named Snoozed is counted by row, as it is listed: the count
+      // of the folder it is in takes in that folder's other mail too.
+      const plusSnoozedElsewhere = isSnoozedView
+        ? ' + (SELECT COUNT(*)::int FROM messages m WHERE m.account_id = ANY($1) AND m.folder <> $2'
+          + ` AND m.is_deleted = false${isUnreadOnly ? ' AND m.is_read = false' : ''} AND ${snoozedElsewhereSql('$1')})`
+        : '';
+      const r = isUnreadOnly
+        ? await query(
+            `SELECT COALESCE(SUM(unread_count), 0)::int${plusSnoozedElsewhere} AS n FROM folders WHERE account_id = ANY($1) AND path = $2`,
+            [scopedAccountIds, unifiedPath]
+          )
+        : await query(
+            `SELECT COALESCE(SUM(total_count), 0)::int${plusSnoozedElsewhere} AS n FROM folders WHERE account_id = ANY($1) AND path = $2`,
+            [scopedAccountIds, unifiedPath]
+          );
+      total = r.rows[0]?.n ?? 0;
+    }
+  } catch {
+    total = 0;
+  }
+
   const limitParam  = p;
   const offsetParam = p + 1;
   values.push(safeLimit, safeOffset);
+
+  const flatOrder = isSnoozedView ? 'sz.snooze_until ASC NULLS LAST, m.date DESC, m.id' : listOrderSql(order);
+  const paging = `LIMIT $${limitParam} OFFSET $${offsetParam}`;
+  // For a non-indexed order sort only ids and sort keys, then load the page's
+  // headers. The usual date order can already stop at LIMIT using the list index.
+  const sortIdsFirst = order.starredFirst || order.sort !== 'date';
+  const flatWhere = sortIdsFirst
+    ? `m.id IN (SELECT m.id FROM messages m WHERE ${where} ORDER BY ${flatOrder} ${paging})`
+    : where;
 
   const result = await query(`
     SELECT m.id, m.uid, m.folder, m.message_id, m.subject, m.from_name, m.from_email,
@@ -328,12 +350,12 @@ export async function listMessages({ userId, accountId, folder = 'INBOX', limit 
         AND sm.snoozed_folder = m.folder
       ORDER BY sm.snooze_until LIMIT 1
     ) sz ON true` : ''}
-    WHERE ${where}
+    WHERE ${flatWhere}
     -- m.id breaks exact date ties. Without it the sort is unspecified, so LIMIT/OFFSET
     -- paging could show a row twice or skip it entirely, and the client-side duplicate
     -- collapse would receive the two copies of a message in an arbitrary order.
-    ORDER BY ${isSnoozedView ? 'sz.snooze_until ASC NULLS LAST, m.date DESC, m.id' : listOrderSql(order)}
-    LIMIT $${limitParam} OFFSET $${offsetParam}
+    ORDER BY ${flatOrder}
+    ${sortIdsFirst ? '' : paging}
   `, values);
 
   return {
