@@ -420,7 +420,7 @@ export function useWebSocket() {
                 Date.parse(state.serverUnreadCounts.snapshots?.[c.accountId]?.observedAt) >= changedAt) continue;
             deltas.set(c.accountId, (deltas.get(c.accountId) || 0) + (c.is_read ? -1 : 1));
           }
-          for (const [id, patch] of patches) state.updateMessage(id, patch);
+          state.updateMessages(patches);
           for (const [accountId, delta] of deltas) if (delta) state.adjustUnread(accountId, delta);
           window.dispatchEvent(new CustomEvent(MESSAGE_FLAGS_EVENT, { detail: patches }));
           const readIds = [...patches].filter(([, patch]) => patch.is_read === true).map(([id]) => id);

@@ -1777,14 +1777,19 @@ test('large loaded lists hydrate classification metadata in bounded batches', as
     return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ messages: ids.map(id => ({ id, folder_paths: ['INBOX'], snippet: 'Cached preview' })) }) };
   };
   function MetadataHarness() { const rows = useStore(s => s.messages); useMessageMetadata(rows); return null; }
+  useStore.setState({ messages: Array.from({ length: 501 }, (_, n) => ({ id: `metadata-${n}`, snippet: '' })) });
+  let writes = 0;
+  const unsubscribe = useStore.subscribe((state, before) => {
+    if (state.messages !== before.messages) writes++;
+  });
   try {
     await React.act(async () => {
-      useStore.setState({ messages: Array.from({ length: 501 }, (_, n) => ({ id: `metadata-${n}`, snippet: '' })) });
       root.render(React.createElement(MetadataHarness));
     });
     assert.deepEqual(batches, [500, 1]);
+    assert.equal(writes, 2, 'one list update per response');
     assert.ok(useStore.getState().messages.every(m => m.folder_paths?.[0] === 'INBOX' && m.snippet === 'Cached preview'));
-  } finally { await React.act(async () => root.unmount()); root = null; globalThis.fetch = previousFetch; }
+  } finally { unsubscribe(); await React.act(async () => root.unmount()); root = null; globalThis.fetch = previousFetch; }
 });
 
 test('mobile search replaces the toolbar, keeps results after submit and reading, and restores the folder position', async () => {

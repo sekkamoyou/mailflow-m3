@@ -320,7 +320,7 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
     applyFlags(new Map([[id, patch]]));
     updateMessage(id, patch);
   }, [applyFlags, updateMessage]);
-  useMessageMetadata(messages, updateConversationMessage);
+  useMessageMetadata(messages, applyFlags);
 
   // The window opens on the click, before any await, or the browser blocks it. Bodies are loaded
   // one at a time: collapsed messages have none yet, and a session-limited provider serves the

@@ -483,33 +483,49 @@ export const useStore = create((set, get) => ({
     const messages = appendMessagesByIdentity(state.messages, newMessages);
     return messages === state.messages ? {} : { messages };
   }),
-  updateMessage: (id, updates) => set(state => {
-    const apply = (m) => m.id === id ? applyMessageUpdate(m, updates) : m;
-    const threadMessages = Object.fromEntries(
-      Object.entries(state.threadMessages).map(([tid, msgs]) => [tid, msgs.map(apply)])
-    );
-    // Resync the parent thread row's aggregate read state only when a sub-message was
-    // updated. Sub-messages live exclusively in threadMessages, not in the main list.
-    // Resyncing on direct thread-row updates would read stale sub-messages and revert
-    // keyboard mark-read and setMessagesReadState changes.
-    const inMainList = state.messages.some(m => m.id === id);
+  updateMessage: (id, updates) => get().updateMessages(new Map([[id, updates]])),
+  // One store notification per page or flag event, even when it contains hundreds of rows.
+  updateMessages: (patches) => set(state => {
+    if (!patches.size) return state;
+    const apply = m => {
+      const patch = patches.get(m.id);
+      return patch ? applyMessageUpdate(m, patch) : m;
+    };
+    const cached = Object.entries(state.threadMessages);
+    const listed = cached.length ? new Set(state.messages.map(m => m.id)) : null;
+    let threadMessages = state.threadMessages;
+    const changedThreads = new Map();
+    for (const [tid, subs] of cached) {
+      if (!subs.some(m => patches.has(m.id))) continue;
+      if (threadMessages === state.threadMessages) threadMessages = { ...threadMessages };
+      threadMessages[tid] = subs.map(apply);
+      // Only a sub-message can trigger a recount. A direct row update must not be
+      // overwritten by stale cached flags, nor should fetching a preview change flags.
+      let read = false, star = false;
+      for (const sub of subs) {
+        const patch = patches.get(sub.id);
+        if (!patch || listed.has(sub.id)) continue;
+        read ||= 'is_read' in patch;
+        star ||= 'is_starred' in patch;
+      }
+      if (read || star) changedThreads.set(tid, { read, star });
+    }
     const messages = state.messages.map(m => {
       const updated = apply(m);
-      if (inMainList) return updated;
       const tid = m.thread_id || m.id;
+      const changed = changedThreads.get(tid);
+      if (!changed) return updated;
+      // A single-account list counts only its own copies, even in a unified cache (#476).
       const subs = threadMessages[tid];
-      if (!subs) return updated;
-      // In one account's view the list counts that account's copies only, and the row's actions
-      // take only those, but the cached conversation also holds other accounts' (#476). Counting
-      // them would let the echo of the reader's own mark-read flip the row back to unread.
       const counted = state.selectedAccountId ? subs.filter(s => s.account_id === m.account_id) : subs;
-      const unread_count = counted.filter(s => !s.is_read).length;
-      const next = { ...updated, unread_count, is_read: unread_count === 0 };
-      // A star on one of its messages, from the expanded row, the reading pane or another device:
-      // whether one besides the row's own is starred (#903). The server counts the messages the
-      // list shows, those in the row's folder, so this does too: a copy in Gmail's Starred or a
-      // reply in Sent does not star an Inbox row here any more than after a reload.
-      if (subs.some(s => s.id === id) && updates && 'is_starred' in updates) {
+      const next = { ...updated };
+      const direct = patches.get(m.id) || {};
+      if (changed.read && !('unread_count' in direct)) {
+        next.unread_count = counted.filter(s => !s.is_read).length;
+        next.is_read = next.unread_count === 0;
+      }
+      // A star in Sent or a label folder does not star an Inbox row (#903).
+      if (changed.star && !('others_starred' in direct)) {
         next.others_starred = counted.some(s => s.id !== m.id && s.folder === m.folder && s.is_starred);
       }
       return next;

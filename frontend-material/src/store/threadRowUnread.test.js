@@ -64,3 +64,43 @@ test('an explicit unread_count, an unchanged flag and a row without a count are 
   assert.equal(flip({ ...ROW, is_read: false, unread_count: 2 }, { is_read: false }).unread_count, 2);
   assert.equal('unread_count' in flip({ id: 'n', account_id: 'a', is_read: true }, { is_read: false }), false);
 });
+
+test('a batch updates the list, search hits and cached copies together, counting only the active account', () => {
+  const row = { ...ROW, folder: 'INBOX' };
+  const subs = CACHED.map(m => ({ ...m, folder: 'INBOX' }));
+  const other = { id: 'other', thread_id: 'other-thread', is_read: true, unread_count: 0 };
+  useStore.setState({ selectedAccountId: 'a', messages: [row, other], searchResults: [subs[0]],
+    threadMessages: { t: subs, 'other-thread': [{ id: 'stale', is_read: false }] } });
+  let writes = 0;
+  const unsubscribe = useStore.subscribe(() => { writes++; });
+  try {
+    useStore.getState().updateMessages(new Map([
+      ['a-old', { is_read: false, is_starred: true }],
+      ['a-new', { is_read: false }],
+      ['b-new', { is_starred: true }],
+    ]));
+    const { messages, searchResults, threadMessages } = useStore.getState();
+    assert.equal(writes, 1);
+    assert.equal(messages[0].unread_count, 2);
+    assert.equal(messages[0].others_starred, true);
+    assert.equal(messages[1], other, 'unrelated stale cached flags do not replace a row');
+    assert.equal(searchResults[0].is_read, false);
+    assert.equal(threadMessages.t[1].is_read, false);
+    assert.equal(threadMessages.t[2].is_starred, true);
+    useStore.getState().updateMessages(new Map([
+      ['a-new', { is_read: true, unread_count: 0 }], ['a-old', { is_starred: false }],
+    ]));
+    assert.equal(useStore.getState().messages[0].others_starred, false);
+    assert.equal(useStore.getState().messages[0].unread_count, 0);
+    useStore.getState().updateMessages(new Map());
+    assert.equal(writes, 2);
+  } finally { unsubscribe(); }
+});
+
+test('metadata on a sub-message leaves the list’s optimistic read state alone', () => {
+  useStore.setState({ selectedAccountId: null, messages: [ROW], searchResults: [], threadMessages: { t: CACHED } });
+  useStore.getState().updateMessages(new Map([['a-old', { snippet: 'Preview' }], ['b-new', { folder_paths: ['Sent'] }]]));
+  assert.equal(useStore.getState().messages[0], ROW);
+  assert.equal(useStore.getState().threadMessages.t[0].snippet, 'Preview');
+  assert.deepEqual(useStore.getState().threadMessages.t[2].folder_paths, ['Sent']);
+});

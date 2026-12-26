@@ -192,7 +192,7 @@ function MailboxList({ searchHost }) {
     appendMessages, messagesTotal, setMessagesTotal,
     setMessagesOffset, hasMoreMessages, setHasMoreMessages,
     loadingMessages, setLoadingMessages, selectedMessageId, lastViewedMessageId,
-    updateMessage, removeMessage, removeMessages,
+    updateMessage, updateMessages, removeMessage, removeMessages,
     decrementUnread, incrementUnread, addNotification,
     searchQuery, setSearchQuery, setIsSearching, mobileSearchOpen, setMobileSearchOpen,
     searchResults, setSearchResults, openCompose, accountsReady, accounts,
@@ -2126,7 +2126,7 @@ function MailboxList({ searchHost }) {
       if (!markAsRead && msg.is_read) { deltaByAccount[msg.account_id]++; deltaByCategory[catKey]++; }
     });
     // Optimistic update
-    msgs.forEach(msg => updateMessage(msg.id, { is_read: markAsRead, unread_count: markAsRead ? 0 : 1 }));
+    updateMessages(new Map(msgs.map(msg => [msg.id, { is_read: markAsRead, unread_count: markAsRead ? 0 : 1 }])));
     Object.entries(deltaByAccount).forEach(([accountId, delta]) => {
       if (delta > 0) markAsRead ? decrementUnread(accountId, delta) : incrementUnread(accountId, delta);
     });
@@ -2139,7 +2139,7 @@ function MailboxList({ searchHost }) {
       await api.bulkRead(ids, markAsRead);
     } catch (err) {
       console.error('Bulk mark read failed:', err);
-      msgs.forEach(msg => updateMessage(msg.id, { is_read: msg.is_read, unread_count: msg.unread_count }));
+      updateMessages(new Map(msgs.map(msg => [msg.id, { is_read: msg.is_read, unread_count: msg.unread_count }])));
       Object.entries(deltaByAccount).forEach(([accountId, delta]) => {
         if (delta > 0) markAsRead ? incrementUnread(accountId, delta) : decrementUnread(accountId, delta);
       });
@@ -2147,23 +2147,23 @@ function MailboxList({ searchHost }) {
         if (delta > 0) adjustCategoryCount(cat, markAsRead ? delta : -delta);
       });
     }
-  }, [updateMessage, decrementUnread, incrementUnread, adjustCategoryCount]);
+  }, [updateMessages, decrementUnread, incrementUnread, adjustCategoryCount]);
 
   // Bulk star (#434). Same optimistic shape as bulk mark-read, minus the unread-count
   // bookkeeping: stars never touch counts. Direction mirrors the single-message star and
   // bulk read convention — any unstarred message in the selection means "star them all".
   const handleBulkStar = useCallback(async (ids, msgs) => {
     const markAsStarred = msgs.some(m => !m.is_starred);
-    msgs.forEach(msg => updateMessage(msg.id, { is_starred: markAsStarred }));
+    updateMessages(new Map(msgs.map(msg => [msg.id, { is_starred: markAsStarred }])));
     setSelectedIds(new Set());
     setSelectionModeActive(false);
     try {
       await api.bulkStar(ids, markAsStarred);
     } catch (err) {
       console.error('Bulk star failed:', err);
-      msgs.forEach(msg => updateMessage(msg.id, { is_starred: msg.is_starred }));
+      updateMessages(new Map(msgs.map(msg => [msg.id, { is_starred: msg.is_starred }])));
     }
-  }, [updateMessage]);
+  }, [updateMessages]);
 
   const autoMarkReadTimerRef = useRef(null);
   useEffect(() => () => cancelScheduledMarkRead(autoMarkReadTimerRef.current), []);
