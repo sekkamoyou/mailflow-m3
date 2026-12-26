@@ -8,11 +8,14 @@ export async function messageMetadata(userId, ids) {
     SELECT m.id, m.snippet,
            CASE WHEN COALESCE(m.snippet, '') = '' THEN LEFT(m.body_text, 4096) END AS body_text,
            CASE WHEN COALESCE(m.snippet, '') = '' THEN LEFT(m.body_html, 8192) END AS body_html,
-           ARRAY(SELECT DISTINCT copy.folder FROM messages copy
-             WHERE copy.account_id = m.account_id AND NOT copy.is_deleted
-               AND (copy.message_id = NULLIF(m.message_id, '')
-                 OR (NULLIF(m.message_id, '') IS NULL AND copy.id = m.id))
-             ORDER BY copy.folder) AS folder_paths
+           -- Without a Message-ID only this row can match. Avoid a second
+           -- primary-key lookup for every row alongside the Message-ID index.
+           CASE WHEN NULLIF(m.message_id, '') IS NULL THEN ARRAY[m.folder]
+             ELSE ARRAY(SELECT DISTINCT copy.folder FROM messages copy
+               WHERE copy.account_id = m.account_id AND NOT copy.is_deleted
+                 AND copy.message_id = m.message_id
+               ORDER BY copy.folder)
+           END AS folder_paths
     FROM messages m JOIN email_accounts a ON a.id = m.account_id
     WHERE a.user_id = $1 AND m.id = ANY($2::uuid[]) AND NOT m.is_deleted
   `, [userId, ids]);
