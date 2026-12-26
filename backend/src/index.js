@@ -48,6 +48,7 @@ import carddavAccountRouter from './routes/carddavAccount.js';
 import { startCardavScheduler } from './services/carddavSync.js';
 import { start as startSpamScheduler } from './services/spamScheduler.js';
 import { encryptExistingCredentials, query } from './services/db.js';
+import { isValidEncryptionKey } from './services/encryption.js';
 import { runMigrations } from './services/migrations.js';
 import { closeRegistrationBeforeFirstUser } from './services/firstUserRegistration.js';
 import { parseVCard } from './utils/vcard.js';
@@ -92,7 +93,7 @@ if (!process.env.DATABASE_URL && !process.env.DB_PASSWORD) {
   console.error('FATAL: DATABASE_URL or DB_PASSWORD must be set. Exiting.');
   process.exit(1);
 }
-if (!process.env.ENCRYPTION_KEY || process.env.ENCRYPTION_KEY.length !== 64) {
+if (!isValidEncryptionKey(process.env.ENCRYPTION_KEY)) {
   console.error('FATAL: ENCRYPTION_KEY must be set and exactly 64 hex characters (32 bytes). Generate one with: openssl rand -hex 32');
   process.exit(1);
 }

@@ -4,6 +4,11 @@ const ALGORITHM = 'aes-256-gcm';
 const IV_BYTES = 12;
 const PREFIX = 'enc:v1:';
 
+// Buffer.from(value, 'hex') silently stops at the first non-hex digit.
+export function isValidEncryptionKey(value) {
+  return typeof value === 'string' && /^[0-9a-fA-F]{64}$/.test(value);
+}
+
 // Cache the parsed key buffer so we don't re-allocate on every encrypt/decrypt call.
 // Only cached when valid — null is not cached so a late-set env var is still picked up.
 let _cachedKey = null;
@@ -12,8 +17,8 @@ function getKey() {
   if (_cachedKey) return _cachedKey;
   const hex = process.env.ENCRYPTION_KEY;
   if (!hex) return null;
-  if (hex.length !== 64) {
-    console.error('ENCRYPTION_KEY must be 64 hex characters (32 bytes). Credential encryption disabled.');
+  if (!isValidEncryptionKey(hex)) {
+    console.error('ENCRYPTION_KEY must be 64 hex characters (32 bytes).');
     return null;
   }
   _cachedKey = Buffer.from(hex, 'hex');
@@ -21,9 +26,7 @@ function getKey() {
 }
 
 // A key for one purpose, derived from ENCRYPTION_KEY with HKDF, so a value keyed with it never
-// uses the key that encrypts credentials, and each purpose gets an unrelated key. Null unless
-// ENCRYPTION_KEY is 32 bytes of hex: index.js checks only its length, and 64 characters that
-// are not hex parse to an empty key, which would make every derived value public.
+// uses the key that encrypts credentials, and each purpose gets an unrelated key.
 const _derivedKeys = new Map();
 
 export function deriveKey(purpose) {

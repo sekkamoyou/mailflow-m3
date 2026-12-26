@@ -15,6 +15,22 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('ENCRYPTION_KEY validation', () => {
+  it('accepts exactly 64 hexadecimal characters, including mixed case', async () => {
+    const { isValidEncryptionKey } = await loadWithKey(KEY);
+    expect(isValidEncryptionKey('aB09'.repeat(16))).toBe(true);
+    for (const value of [undefined, '', KEY.slice(1), KEY + '0', KEY + '\n', 'z' + KEY.slice(1), KEY.slice(1) + ' ']) {
+      expect(isValidEncryptionKey(value)).toBe(false);
+    }
+  });
+
+  it('rejects malformed keys before decoding them for credential storage', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { encrypt } = await loadWithKey(KEY.slice(0, -1) + 'z');
+    expect(() => encrypt('app-password')).toThrow(/ENCRYPTION_KEY/);
+  });
+});
+
 describe('deriveKey', () => {
   it('derives each purpose its own key from ENCRYPTION_KEY with HKDF, never the raw key', async () => {
     const { deriveKey } = await loadWithKey(KEY);
@@ -40,7 +56,7 @@ describe('deriveKey', () => {
 
     expect((await loadWithKey('')).deriveKey('rule-forward-loop')).toBeNull();
     expect((await loadWithKey('abc')).deriveKey('rule-forward-loop')).toBeNull();
-    // The right length for index.js, but not hex: it would parse to an empty key.
+    // The right length, but not hex.
     expect((await loadWithKey('zz'.repeat(32))).deriveKey('rule-forward-loop')).toBeNull();
   });
 });
