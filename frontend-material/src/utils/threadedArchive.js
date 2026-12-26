@@ -105,11 +105,12 @@ export async function archiveInChunks(ids, archive, chunkSize = 500) {
   return { archived, noArchiveFolder, unconfirmed: [], error: null };
 }
 
-export function unreadCountsByAccount(messages) {
+export function unreadCountsByAccount(messages, unread = m => m.is_read ? 0 : 1) {
   const counts = new Map();
   for (const message of Array.isArray(messages) ? messages : []) {
-    if (!message?.account_id || message.is_read) continue;
-    counts.set(message.account_id, (counts.get(message.account_id) || 0) + 1);
+    if (!message?.account_id) continue;
+    const count = unread(message);
+    if (count > 0) counts.set(message.account_id, (counts.get(message.account_id) || 0) + count);
   }
   return counts;
 }

@@ -349,7 +349,9 @@ export default function Sidebar({ onClose, expandedRail = false } = {}) {
       msgs = [row];
     } else {
       const ids = payload.messageIds ?? [payload.messageId];
-      const rows = ids.map(id => pool.find(m => m.id === id)).filter(Boolean);
+      const byId = new Map();
+      for (const row of pool) if (!byId.has(row.id)) byId.set(row.id, row);
+      const rows = ids.map(id => byId.get(id)).filter(Boolean);
       if (rows.some(m => m.account_id !== targetAccountId)) notifyOtherAccount();
       msgs = rows.filter(m => m.account_id === targetAccountId && m.folder !== targetFolder);
       movedIds = msgs.map(m => m.id);
@@ -358,10 +360,9 @@ export default function Sidebar({ onClose, expandedRail = false } = {}) {
     // Until the move commits the server still has these in their folder, so a reload in the Undo
     // window (a sync, another action's refresh) would show them again (#883, as #860 for the list).
     const hold = holdRemoval([...msgs, ...threadRows, ...movedIds]);
-    msgs.forEach(msg => {
-      state.removeMessage(msg.id);
-      if (!msg.is_read) state.decrementUnread(msg.account_id, 1, { undoable: true });
-    });
+    state.removeMessages(msgs.map(m => m.id));
+    const unread = msgs.filter(m => !m.is_read).length;
+    if (unread) state.decrementUnread(targetAccountId, unread, { undoable: true });
     let undone = false;
     const timer = holdUndoable(async () => {
       if (undone) return;
@@ -378,7 +379,8 @@ export default function Sidebar({ onClose, expandedRail = false } = {}) {
         const s = useStore.getState();
         if (failedMsgs.length > 0) {
           s.restoreMessages(failedMsgs);
-          failedMsgs.forEach(m => { if (!m.is_read) s.incrementUnread(m.account_id); });
+          const failedUnread = failedMsgs.filter(m => !m.is_read).length;
+          if (failedUnread) s.incrementUnread(targetAccountId, failedUnread);
           s.addNotification({ title: t('messageList.bulkMoved.failTitle'), body: t('messageList.bulkMoved.failBody', { count: failedIds.length }) });
         } else {
           s.recordRecentFolder({ accountId: msgs[0].account_id, path: targetFolder });
@@ -387,7 +389,7 @@ export default function Sidebar({ onClose, expandedRail = false } = {}) {
         hold.release();
         const s = useStore.getState();
         s.restoreMessages(msgs);
-        msgs.forEach(m => { if (!m.is_read) s.incrementUnread(m.account_id); });
+        if (unread) s.incrementUnread(targetAccountId, unread);
         s.addNotification({ title: t('messageList.bulkMoved.failTitle'), body: t('messageList.bulkMoved.failBody', { count: movedIds.length }) });
       }
     }, UNDO_COMMIT_DELAY_MS);
@@ -401,7 +403,7 @@ export default function Sidebar({ onClose, expandedRail = false } = {}) {
         hold.release();
         const s = useStore.getState();
         s.restoreMessages(msgs);
-        msgs.forEach(m => { if (!m.is_read) s.incrementUnread(m.account_id); });
+        if (unread) s.incrementUnread(targetAccountId, unread);
       },
     });
   }, [t]);

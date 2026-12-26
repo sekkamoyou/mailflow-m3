@@ -82,6 +82,15 @@ describe('archiveViewKey', () => {
 });
 
 describe('unreadCountsByAccount', () => {
+  it('can count whole conversations when removing selected rows', () => {
+    const rows = [
+      { account_id: 'a', is_read: true, unread_count: 3 },
+      { account_id: 'b', is_read: true, unread_count: 0 },
+      { account_id: 'a', is_read: false, unread_count: 2 },
+    ];
+    assert.deepEqual([...unreadCountsByAccount(rows, m => m.unread_count)], [['a', 5]]);
+  });
+
   it('groups only unread archive targets by account', () => {
     assert.deepEqual(
       [...unreadCountsByAccount([

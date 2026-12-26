@@ -1323,15 +1323,10 @@ function MailboxList({ searchHost }) {
 
     // Optimistic local update: remove from view + drop unread badges. A selection in All Inboxes
     // can span accounts, so each account's badge moves by its own unread messages.
-    const unreadByAccount = (list) => {
-      const counts = new Map();
-      list.forEach(m => { if (!m.is_read) counts.set(m.account_id, (counts.get(m.account_id) || 0) + 1); });
-      return counts;
-    };
-    const unread = unreadByAccount(messages);
+    const unread = unreadCountsByAccount(messages);
     const accountIds = [...new Set(messages.map(m => m.account_id))];
     const hold = holdRemoval(messages);
-    messages.forEach(m => removeMessage(m.id));
+    removeMessages(ids);
     unread.forEach((n, acct) => decrementUnread(acct, n, { undoable: true }));
 
     // Sidebar folder badges are not adjusted here. They render the counts the IMAP server
@@ -1371,7 +1366,7 @@ function MailboxList({ searchHost }) {
       if (failed.length) {
         const failedMsgs = messages.filter(m => failed.includes(m.id));
         useStore.getState().restoreMessages(failedMsgs);
-        unreadByAccount(failedMsgs).forEach((n, acct) => incrementUnread(acct, n));
+        unreadCountsByAccount(failedMsgs).forEach((n, acct) => incrementUnread(acct, n));
         const titleKey = label === 'spam' ? 'spam.failTitle' : 'spam.failHamTitle';
         const bodyKey = label === 'spam' ? 'spam.failBody' : 'spam.failHamBody';
         addNotification({
@@ -1398,7 +1393,7 @@ function MailboxList({ searchHost }) {
       body: messages[0].subject || t('common.noSubject'),
       onUndo: undo,
     });
-  }, [removeMessage, decrementUnread, incrementUnread, addNotification, t]);
+  }, [removeMessages, decrementUnread, incrementUnread, addNotification, t]);
 
   // On page unload (refresh/close), fire pending deletes with keepalive:true so the
   // browser completes the request even after the page tears down. Clears the map so
@@ -1740,14 +1735,13 @@ function MailboxList({ searchHost }) {
     const searchOffsetBeforeRemoval = searchFetchedOffsetRef.current;
     const shouldPrefetchSearch = Boolean(useStore.getState().searchQuery.trim() && searchHasMore);
     deleteIds.forEach(id => setPendingDelete(id));
-    ids.forEach(id => removeMessage(id));
+    removeMessages(ids);
     if (shouldPrefetchSearch) {
       prefetchSearchAfterRemoval(searchOffsetBeforeRemoval);
     }
-    msgs.forEach(msg => {
-      const delta = parseInt(msg.unread_count) || (msg.is_read ? 0 : 1);
-      if (delta > 0) decrementUnread(msg.account_id, delta, { undoable: true });
-    });
+    const rowUnread = msg => parseInt(msg.unread_count) || (msg.is_read ? 0 : 1);
+    const unread = unreadCountsByAccount(msgs, rowUnread);
+    unread.forEach((count, accountId) => decrementUnread(accountId, count, { undoable: true }));
     setSelectedIds(new Set());
     setSelectionModeActive(false);
     setShowFolderPicker(false);
@@ -1771,10 +1765,7 @@ function MailboxList({ searchHost }) {
         const failedSet = new Set(failedIds);
         const failedMsgs = msgs.filter(msg => failedSet.has(msg.id));
         useStore.getState().restoreMessages(failedMsgs);
-        failedMsgs.forEach(msg => {
-          const delta = parseInt(msg.unread_count) || (msg.is_read ? 0 : 1);
-          if (delta > 0) incrementUnread(msg.account_id, delta);
-        });
+        unreadCountsByAccount(failedMsgs, rowUnread).forEach((count, accountId) => incrementUnread(accountId, count));
         addNotification({ type: 'error', title: t('messageList.bulkDeleted.failTitle'), body: t('messageList.bulkDeleted.failBody', { count: failedIds.length }) });
       }
       if (useStore.getState().searchQuery.trim()) {
@@ -1794,13 +1785,10 @@ function MailboxList({ searchHost }) {
         pendingDeleteTimers.current.delete(key);
         deleteIds.forEach(id => clearPendingDelete(id));
         useStore.getState().restoreMessages(msgs);
-        msgs.forEach(msg => {
-          const delta = parseInt(msg.unread_count) || (msg.is_read ? 0 : 1);
-          if (delta > 0) incrementUnread(msg.account_id, delta);
-        });
+        unread.forEach((count, accountId) => incrementUnread(accountId, count));
       },
     });
-  }, [searchHasMore, removeMessage, prefetchSearchAfterRemoval, resolveMessagesForThreadAction, decrementUnread, incrementUnread, addNotification, t]);
+  }, [searchHasMore, removeMessages, prefetchSearchAfterRemoval, resolveMessagesForThreadAction, decrementUnread, incrementUnread, addNotification, t]);
 
   const handleBulkMove = useCallback(async (ids, msgs, folder) => {
     // Selected thread rows move the whole conversation. A folder path is
@@ -1820,8 +1808,9 @@ function MailboxList({ searchHost }) {
       console.error('Failed to load thread for bulk move:', err.message);
     }
     const hold = holdRemoval([...msgs, ...threadMsgs, ...moveIds]);
-    ids.forEach(id => removeMessage(id));
-    msgs.forEach(msg => { if (!msg.is_read) decrementUnread(msg.account_id, 1, { undoable: true }); });
+    removeMessages(ids);
+    const unread = unreadCountsByAccount(msgs);
+    unread.forEach((count, accountId) => decrementUnread(accountId, count, { undoable: true }));
     setSelectedIds(new Set());
     setSelectionModeActive(false);
     setShowFolderPicker(false);
@@ -1856,10 +1845,10 @@ function MailboxList({ searchHost }) {
         undone = true;
         hold.release();
         useStore.getState().restoreMessages(msgs);
-        msgs.forEach(msg => { if (!msg.is_read) incrementUnread(msg.account_id); });
+        unread.forEach((count, accountId) => incrementUnread(accountId, count));
       },
     });
-  }, [removeMessage, decrementUnread, incrementUnread, resolveMessagesForThreadAction, addNotification, t]);
+  }, [removeMessages, decrementUnread, incrementUnread, resolveMessagesForThreadAction, addNotification, t]);
 
   const handleRowMove = useCallback((e, msg) => {
     e.stopPropagation();
@@ -1911,9 +1900,9 @@ function MailboxList({ searchHost }) {
         ? aggregateUnread
         : (message.is_read ? 0 : 1);
       if (count <= 0) return;
-      decrementUnread(message.account_id, count, { undoable: true });
       unreadByAccount.set(message.account_id, (unreadByAccount.get(message.account_id) || 0) + count);
     });
+    unreadByAccount.forEach((count, accountId) => decrementUnread(accountId, count, { undoable: true }));
     setSelectedIds(new Set());
     setSelectionModeActive(false);
     setShowFolderPicker(false);
@@ -2227,9 +2216,10 @@ function MailboxList({ searchHost }) {
     const onArchive = () => {
       const { messages, searchResults, searchQuery, selectedMessageId, threadMessages, selectedAccountId, addNotification } = getState();
       const pool = searchQuery.trim() ? searchResults : messages;
-      const ids = [...scRef.current.selectedIds];
-      if (ids.length > 0) {
-        const msgs = pool.filter(m => ids.includes(m.id));
+      const { selectedIds } = scRef.current;
+      if (selectedIds.size > 0) {
+        const ids = [...selectedIds];
+        const msgs = pool.filter(m => selectedIds.has(m.id));
         bulkArchiveRef.current(ids, msgs);
       } else if (selectedMessageId) {
         const msg = findVisibleArchiveMessage(pool, selectedMessageId, threadMessages);
@@ -2257,9 +2247,10 @@ function MailboxList({ searchHost }) {
     const onDelete = () => {
       const { messages, searchResults, searchQuery, selectedMessageId } = getState();
       const pool = searchQuery.trim() ? searchResults : messages;
-      const ids = [...scRef.current.selectedIds];
-      if (ids.length > 0) {
-        const msgs = pool.filter(m => ids.includes(m.id));
+      const { selectedIds } = scRef.current;
+      if (selectedIds.size > 0) {
+        const ids = [...selectedIds];
+        const msgs = pool.filter(m => selectedIds.has(m.id));
         bulkDeleteRef.current(ids, msgs);
       } else if (selectedMessageId) {
         const msg = pool.find(m => m.id === selectedMessageId);
