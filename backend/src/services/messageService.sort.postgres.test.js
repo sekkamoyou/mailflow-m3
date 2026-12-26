@@ -77,6 +77,21 @@ describe.skipIf(!process.env.MAILFLOW_TEST_DATABASE_URL)('list sort PostgreSQL',
     expect(await subjects({})).toEqual(['Re: banana', 'Cherry', 'apple']);
   });
 
+  it('uses one page slot per message when a sender has photos in multiple address books', async () => {
+    await seedFlat();
+    await database.query(`INSERT INTO contacts VALUES
+      (gen_random_uuid(), 'owner', 'x@example.com', 'personal'),
+      (gen_random_uuid(), 'owner', 'x@example.com', 'work'),
+      (gen_random_uuid(), 'other', 'bob@example.com', 'private')`);
+    for (const threaded of [false, true]) {
+      const page = offset => listMessages({ userId: 'owner', accountId: account, threaded, offset, limit: 2 });
+      const first = await page(0);
+      const last = await page(2);
+      expect([...first.messages, ...last.messages].map(m => [m.subject, m.has_contact_photo]))
+        .toEqual([['Re: banana', true], ['Cherry', true], ['apple', false]]);
+    }
+  });
+
   it('sorts by date oldest first', async () => {
     await seedFlat();
     expect(await subjects({ sort: 'date', dir: 'asc' })).toEqual(['apple', 'Cherry', 'Re: banana']);

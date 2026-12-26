@@ -29,6 +29,14 @@ export const LIST_SORT_DIRS = ['asc', 'desc'];
 // A row with no sender or subject sorts last either way (NULLS LAST), as the client orders it.
 const SENDER_SQL = "nullif(lower(coalesce(nullif(m.from_name, ''), m.from_email)), '')";
 const SUBJECT_SQL = "nullif(m.normalized_subject, '')";
+// The same address can have a photo in more than one address book. Joining all
+// matches would multiply rows before pagination and sorting.
+const HAS_PHOTO_SQL = `(
+  SELECT 1 FROM contacts co
+  WHERE co.user_id = a.user_id AND co.primary_email = lower(m.from_email)
+    AND co.photo_data IS NOT NULL
+  LIMIT 1
+) IS NOT NULL`;
 const OPENER_SQL = {
   from: `(array_agg(${SENDER_SQL} ORDER BY m.date ASC, m.id))[1]`,
   subject: `(array_agg(${SUBJECT_SQL} ORDER BY m.date ASC, m.id))[1]`,
@@ -213,12 +221,9 @@ export async function listMessages({ userId, accountId, folder = 'INBOX', limit 
                a.name  AS account_name,
                a.email_address AS account_email,
                a.color AS account_color,
-               (co.id IS NOT NULL) AS has_contact_photo
+               ${HAS_PHOTO_SQL} AS has_contact_photo
         FROM messages m
         JOIN email_accounts a ON m.account_id = a.id
-        LEFT JOIN contacts co ON co.user_id = a.user_id
-                              AND co.primary_email = lower(m.from_email)
-                              AND co.photo_data IS NOT NULL
         WHERE ${where}
           AND m.thread_key IN (SELECT thread_id FROM paged_threads)
         ORDER BY m.account_id,
@@ -312,12 +317,9 @@ export async function listMessages({ userId, accountId, folder = 'INBOX', limit 
            m.list_unsubscribe, m.list_unsubscribe_post, m.delivery_addresses,
            m.spam_verdict, m.spam_user_override, m.spam_score_ml,
            a.name as account_name, a.email_address as account_email, a.color as account_color,
-           (co.id IS NOT NULL) AS has_contact_photo${isSnoozedView ? ', sz.snooze_until, sz.snoozed_folder' : ''}
+           ${HAS_PHOTO_SQL} AS has_contact_photo${isSnoozedView ? ', sz.snooze_until, sz.snoozed_folder' : ''}
     FROM messages m
-    JOIN email_accounts a ON m.account_id = a.id
-    LEFT JOIN contacts co ON co.user_id = a.user_id
-                          AND co.primary_email = lower(m.from_email)
-                          AND co.photo_data IS NOT NULL${isSnoozedView ? `
+    JOIN email_accounts a ON m.account_id = a.id${isSnoozedView ? `
     -- When it comes back: its live snooze record (routes/mail.js LIVE_SNOOZE_SQL's match). The
     -- record's folder tells the client the mail is snoozed where the folder is not named Snoozed.
     LEFT JOIN LATERAL (
