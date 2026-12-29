@@ -6,9 +6,11 @@ MailFlow M3 is a self-hosted webmail client with a Material 3 interface and a co
 
 [Run MailFlow M3](#run-mailflow-m3) · [Versions and build information](#versions-and-build-information) · [License and third-party notices](#license-and-third-party-notices) · [Upstream MailFlow reference](#upstream-mailflow-reference)
 
-## Android
+## MailFlow M3 Companion for Android
 
-The native MailFlow M3 client for Android 8.0 and later lives in the separate `mailflow-m3-android` repository. This `dev/companion` branch adds its integration to the existing MailFlow M3 server. Use the backend and Material web client from the **same checkout**. Both clients share the same HTTPS origin, user accounts and PostgreSQL database. The Android signing key stays on the build machine.
+[MailFlow M3 Companion](https://github.com/sekkamoyou/mailflow-m3-companion) is the native client for Android 8.0 and later. The installed app is called **MailFlow M3**. Its [server guide](https://github.com/sekkamoyou/mailflow-m3-companion/blob/main/server/README.md) lists the features available with each server configuration.
+
+This `dev/companion` branch adds Android integration to the existing MailFlow M3 server. Build the backend and Material web client from the **same checkout**. Both clients share the same HTTPS origin, user accounts and PostgreSQL database. The Android signing key stays on the build machine.
 
 For the 4.8.1 backend and 0.10.0 web client, follow [Run MailFlow M3](#run-mailflow-m3) using local builds from this branch. Keep the existing database, encryption and session settings on upgrade. Rebuild both services together. Prebuilt images from the base branch do not include these endpoints. The integration reuses the existing session and key-value tables and adds no migration of its own.
 
