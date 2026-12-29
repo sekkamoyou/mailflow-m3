@@ -2,9 +2,10 @@ import { newMailPushPayload } from './inboxRules.js';
 import { inboxUnreadTotal } from './notificationReconcile.js';
 import { sendPushToUser } from './pushNotifications.js';
 import { notifyWebhook } from './webhooks.js';
+import { rememberAndroidAlerts } from './androidAlerts.js';
 
 // Called only for alert-eligible INBOX arrivals. Delivery never blocks mail sync.
-export function notifyNewMail({ userId, accountName, alertMessages, alertCount }) {
+export function notifyNewMail({ userId, accountName, alertMessages, alertCount, notifyIds }) {
   const latest = alertMessages[alertMessages.length - 1];
   // Each channel starts independently; webhook failures must never delay Web Push.
   notifyWebhook({ userId, accountName, count: alertCount, latest })
@@ -20,4 +21,6 @@ export function notifyNewMail({ userId, accountName, alertMessages, alertCount }
     sendPushToUser(userId, basePayload)
       .catch(err => console.warn('Push notification error:', err.message));
   });
+  rememberAndroidAlerts(userId, alertMessages, notifyIds)
+    .catch(() => console.warn('Could not retain Android notification references'));
 }

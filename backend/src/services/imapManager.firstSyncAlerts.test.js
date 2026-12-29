@@ -138,6 +138,8 @@ describe('new-mail alerts on the first sync of a folder (#912)', () => {
     expect(notifyNewMail).not.toHaveBeenCalled();
     // The list still learns of the rows; only the alert is held back.
     expect(broadcastAlerts(mgr)).toEqual([{ count: 3, alertCount: 0, alerted: [] }]);
+    const broadcast = mgr.broadcast.mock.calls.find(([m]) => m?.type === 'new_messages')[0];
+    expect(broadcast.messages.map(m => m.category)).toEqual(['primary', 'primary', 'primary']);
     expect(folderRow.notify_from_uid).toBe(504);
   });
 
@@ -225,7 +227,11 @@ describe('new-mail alerts on the first sync of a folder (#912)', () => {
     expect(folderRow.notify_uid_validity).toBe(0);
     expect(broadcastAlerts(mgr)).toEqual([{ count: 3, alertCount: 1, alerted: [503] }]);
     expect(alertedUids()).toEqual([503]);
-    expect(notifyNewMail.mock.calls[0][0]).toMatchObject({ alertCount: 1, alertMessages: [{ id: 'row-503' }] });
+    expect(notifyNewMail.mock.calls[0][0]).toMatchObject({
+      alertCount: 1,
+      notifyIds,
+      alertMessages: [{ id: 'row-503', category: 'primary' }],
+    });
   });
 
   it('defers alerts when the selected tail cannot be verified', async () => {

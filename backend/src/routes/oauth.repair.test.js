@@ -108,6 +108,38 @@ describe('repairing an account by signing in again', () => {
   });
   const poll = async () => (await realFetch(`${base}/oauth/microsoft/device/poll`)).json();
 
+  it.each([
+    ['google', 'XeGS7D4cVzxM4ziBbhdMMv94J8tRuRSTrHsKS0gXnOU'],
+    ['microsoft', 'gzlgWpsm3HFv5mHY802ijLKgVilInT2BEQHNODSRrvU'],
+  ])('binds the Android %s redirect and callback to the existing browser user', async (provider, hint) => {
+    process.env.GOOGLE_CLIENT_ID = 'g-client';
+    process.env.GOOGLE_REDIRECT_URI = 'https://mail.example/oauth/google/callback';
+    process.env.MS_CLIENT_ID = 'own-app-id';
+    process.env.MS_TENANT_ID = 'common';
+    process.env.MS_REDIRECT_URI = 'https://mail.example/oauth/microsoft/callback';
+    const start = (query) => realFetch(`${base}/oauth/android/${provider}?${query}`, { redirect: 'manual' });
+    delete session.userId;
+    expect((await start('owner=' + hint)).status).toBe(401);
+    session.userId = 'user-2';
+    expect((await start('owner=' + hint)).status).toBe(409);
+    session.userId = 'user-1';
+    expect((await start('')).status).toBe(409);
+    expect((await start('owner=' + hint + '&accountId=11111111-1111-4111-8111-111111111111')).status).toBe(409);
+    expect(session.oauthNonce).toBeUndefined();
+
+    const response = await start('owner=' + hint);
+    expect(response.status).toBe(302);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('location')).not.toContain(hint);
+    expect(session.oauthUserId).toBe('user-1');
+
+    session.userId = 'user-2';
+    const callback = await realFetch(`${base}/oauth/${provider}/callback?code=c&state=${session.oauthNonce}`, { redirect: 'manual' });
+    expect(callback.headers.get('location')).toMatch(/^\/\?oauth_error=/);
+    expect(writes()).toEqual([]);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
   it('reports a different address and stores nothing', async () => {
     signedInAs = 'someone.else@hotmail.com';
     expect((await startDevice({ accountId: '11111111-1111-4111-8111-111111111111' })).status).toBe(200);

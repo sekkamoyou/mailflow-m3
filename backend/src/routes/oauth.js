@@ -1,4 +1,4 @@
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import { Router } from 'express';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { query, withTransaction } from '../services/db.js';
@@ -14,6 +14,7 @@ import { classifyRefreshFailure, clearRefreshFailure, isPersonalMicrosoftAccount
 import { isUuid } from '../utils/uuid.js';
 import { NEXT_ACCOUNT_SORT_ORDER } from '../services/accountOrder.js';
 import { reportConnect } from '../services/connectReport.js';
+import { androidOAuthResults, isAndroidOAuthReference } from '../services/androidOAuthResult.js';
 
 // Cache JWKS fetchers per tenant — createRemoteJWKSet handles caching internally.
 const jwksCache = new Map();
@@ -39,6 +40,104 @@ export function refuseLockedSession(req, res, next) {
   return res.status(423).json({ error: 'Locked', locked: true });
 }
 router.use(refuseLockedSession);
+
+// The Android client and the system browser have independent sessions. A
+// provider redirect may proceed only when the browser already belongs to the
+// intended MailFlow user. This hint is an identity comparison, never a login
+// credential. Keep the user's ID, email, and both cookies out of the URL.
+function checkAndroidOwner(provider) {
+  return (req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    const owner = req.session?.userId;
+    if (!owner) return res.status(401).type('text').send('Please sign in to MailFlow in this browser and try again from the Android app.');
+    const target = req.query.accountId ?? '';
+    if (typeof target !== 'string') return res.status(400).json({ error: 'Invalid account' });
+    const expected = createHash('sha256').update(`${provider}:${target}:${owner}`).digest('base64url');
+    if (req.query.owner !== expected) {
+      return res.status(409).type('text').send('Sign in to the same MailFlow account in the browser and the Android app, then try again.');
+    }
+    return next();
+  };
+}
+
+// When the Android app started an outcome reference, bind the browser session to it only
+// after the owner check above succeeded. The reference is opaque and is never accepted for a
+// different browser user, provider, or repair target.
+function checkAndroidFlow(provider) {
+  return (req, res, next) => {
+    req.androidFlowChecked = true;
+    delete req.session.androidFlow;
+    const reference = req.query.flow;
+    if (reference === undefined || reference === '') return next();
+    if (typeof reference !== 'string' || !isAndroidOAuthReference(reference)) {
+      return res.status(400).type('text').send('Invalid sign-in request.');
+    }
+    const accountId = req.query.accountId === undefined || req.query.accountId === ''
+      ? null : String(req.query.accountId);
+    const flow = androidOAuthResults.bind(reference, {
+      userId: String(req.session.userId), provider, repairAccountId: accountId,
+    });
+    if (!flow) {
+      return res.status(409).type('text').send('This sign-in request expired or does not match. Start again from the app.');
+    }
+    req.session.androidFlow = reference;
+    return next();
+  };
+}
+
+function completeAndroidResult(req, { provider, result, userId, repairAccountId = null }) {
+  const reference = req.session?.androidFlow;
+  if (!reference) return;
+  delete req.session.androidFlow;
+  androidOAuthResults.complete(reference, result, {
+    userId: String(userId), provider, repairAccountId,
+  });
+}
+
+function requireAndroidResultSession(req, res, next) {
+  res.set('Cache-Control', 'no-store');
+  if (req.apiToken) return res.status(403).json({ error: 'Not available for API tokens' });
+  if (req.session?.locked) return res.status(423).json({ error: 'Locked', locked: true });
+  if (!req.session?.userId || !req.sessionID) return res.status(401).json({ error: 'Not authenticated' });
+  return next();
+}
+
+const ANDROID_PROVIDERS = new Set(['google', 'microsoft']);
+
+// Android browser flows: create a one-time outcome reference under the authenticated app
+// session. The browser carries only this opaque reference; no e-mail, address or credential
+// ever goes into the URL.
+router.post('/android/result/start', requireAndroidResultSession, async (req, res) => {
+  try {
+    const provider = req.body?.provider;
+    if (!ANDROID_PROVIDERS.has(provider)) return res.status(400).json({ error: 'Invalid provider' });
+    let repair;
+    try { repair = await repairTarget(req.session.userId, req.body?.accountId, provider); }
+    catch (err) { return res.status(err.status || 500).json({ error: err.message }); }
+    const started = androidOAuthResults.start({
+      userId: String(req.session.userId), sessionId: req.sessionID, provider,
+      repairAccountId: repair?.id ?? null,
+    });
+    res.json(started);
+  } catch (err) {
+    console.error('Android OAuth result start error:', err.message);
+    res.status(500).json({ error: 'Failed to start sign-in' });
+  }
+});
+
+router.post('/android/result/consume', requireAndroidResultSession, (req, res) => {
+  const provider = req.body?.provider;
+  if (!ANDROID_PROVIDERS.has(provider)) return res.status(400).json({ error: 'Invalid provider' });
+  const accountId = req.body?.accountId;
+  if (accountId !== undefined && accountId !== null && accountId !== '' && !isUuid(String(accountId))) {
+    return res.status(400).json({ error: 'Invalid account' });
+  }
+  const repairAccountId = accountId === undefined || accountId === null || accountId === '' ? null : String(accountId);
+  const reply = androidOAuthResults.consume(req.body?.reference, {
+    userId: String(req.session.userId), sessionId: req.sessionID, provider, repairAccountId,
+  });
+  res.json(reply);
+});
 
 // Signing in again to repair an account (a "Sign in again" action) names that account. If the
 // person signs in to the provider as someone else, nothing is stored: the sign-in would
@@ -97,8 +196,11 @@ const MICROSOFT_AUTH_URL = 'https://login.microsoftonline.com';
 const deviceFlows = new Map();
 
 // Step 1: redirect user to Microsoft login
-router.get('/microsoft', async (req, res) => {
+router.get('/microsoft', startMicrosoft);
+router.get('/android/microsoft', checkAndroidOwner('microsoft'), checkAndroidFlow('microsoft'), startMicrosoft);
+async function startMicrosoft(req, res) {
   if (!req.session?.userId) return res.status(401).json({ error: 'Not authenticated' });
+  if (!req.androidFlowChecked) delete req.session.androidFlow;
 
   const { clientId, tenantId, redirectUri } = getMsConfig();
   if (!clientId || !tenantId || !redirectUri) {
@@ -129,7 +231,7 @@ router.get('/microsoft', async (req, res) => {
   // before the external provider redirects back with the authorization code.
   await new Promise((resolve, reject) => req.session.save(err => err ? reject(err) : resolve()));
   res.redirect(`${MICROSOFT_AUTH_URL}/${tenantId}/oauth2/v2.0/authorize?${params}`);
-});
+}
 
 // Step 2: Microsoft redirects back here with auth code
 router.get('/microsoft/callback', async (req, res) => {
@@ -137,6 +239,13 @@ router.get('/microsoft/callback', async (req, res) => {
 
   if (error) {
     console.error('Microsoft OAuth error:', error, error_description);
+    if (state && state === req.session.oauthNonce &&
+        req.session.oauthUserId && req.session.userId === req.session.oauthUserId) {
+      completeAndroidResult(req, {
+        provider: 'microsoft', result: { provider: 'microsoft', error: 'oauth_failed' },
+        userId: req.session.oauthUserId, repairAccountId: req.session.oauthRepairAccountId ?? null,
+      });
+    }
     return res.redirect(`/?oauth_error=${encodeURIComponent(error_description || error)}`);
   }
 
@@ -145,7 +254,7 @@ router.get('/microsoft/callback', async (req, res) => {
     return res.redirect(`/?oauth_error=${encodeURIComponent('Invalid OAuth state — please try again')}`);
   }
   const userId = req.session.oauthUserId;
-  if (!userId) return res.redirect(`/?oauth_error=${encodeURIComponent('OAuth session expired — please try again')}`);
+  if (!userId || req.session.userId !== userId) return res.redirect(`/?oauth_error=${encodeURIComponent('OAuth session expired — please try again')}`);
   const repairAccountId = req.session.oauthRepairAccountId ?? null;
   delete req.session.oauthNonce;
   delete req.session.oauthUserId;
@@ -179,11 +288,26 @@ router.get('/microsoft/callback', async (req, res) => {
     // Back to the app once the mailbox has answered (bounded), with how it went: the page that
     // started the sign-in shows "connected" only when it is.
     const report = await connectReportFor(signedIn, CALLBACK_CONNECT_WAIT_MS);
-    rememberResult(req, { provider: 'microsoft', accountId: signedIn.accountId, email: signedIn.email, ...report });
+    const outcome = { provider: 'microsoft', accountId: signedIn.accountId, email: signedIn.email, ...report };
+    rememberResult(req, outcome);
+    completeAndroidResult(req, {
+      provider: 'microsoft', result: outcome, userId, repairAccountId,
+    });
     res.redirect('/?oauth_success=microsoft&oauth_result=1');
   } catch (err) {
-    if (err instanceof WrongAccountError) return res.redirect(wrongAccountRedirect(req, err));
+    if (err instanceof WrongAccountError) {
+      completeAndroidResult(req, {
+        provider: 'microsoft',
+        result: { error: 'wrong_account', signedInAs: err.signedInAs, expected: err.expected },
+        userId, repairAccountId,
+      });
+      return res.redirect(wrongAccountRedirect(req, err));
+    }
     console.error('Microsoft OAuth callback error:', err);
+    completeAndroidResult(req, {
+      provider: 'microsoft', result: { provider: 'microsoft', error: 'oauth_failed' },
+      userId, repairAccountId,
+    });
     res.redirect(`/?oauth_error=${err.publicMessage ? encodeURIComponent(err.publicMessage) : 'Authentication+failed'}`);
   }
 });
@@ -597,8 +721,11 @@ const GOOGLE_SCOPE = 'https://mail.google.com/ openid email profile';
 const googleJwks = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'));
 
 // Step 1: redirect user to Google consent
-router.get('/google', async (req, res) => {
+router.get('/google', startGoogle);
+router.get('/android/google', checkAndroidOwner('google'), checkAndroidFlow('google'), startGoogle);
+async function startGoogle(req, res) {
   if (!req.session?.userId) return res.status(401).json({ error: 'Not authenticated' });
+  if (!req.androidFlowChecked) delete req.session.androidFlow;
 
   const { clientId, redirectUri } = getGoogleConfig();
   if (!clientId || !redirectUri) {
@@ -628,7 +755,7 @@ router.get('/google', async (req, res) => {
 
   await new Promise((resolve, reject) => req.session.save(err => err ? reject(err) : resolve()));
   res.redirect(`${GOOGLE_AUTH_URL}?${params}`);
-});
+}
 
 // Step 2: Google redirects back here with auth code
 router.get('/google/callback', async (req, res) => {
@@ -636,6 +763,13 @@ router.get('/google/callback', async (req, res) => {
 
   if (error) {
     console.error('Google OAuth error:', error);
+    if (state && state === req.session.oauthNonce &&
+        req.session.oauthUserId && req.session.userId === req.session.oauthUserId) {
+      completeAndroidResult(req, {
+        provider: 'google', result: { provider: 'google', error: 'oauth_failed' },
+        userId: req.session.oauthUserId, repairAccountId: req.session.oauthRepairAccountId ?? null,
+      });
+    }
     return res.redirect(`/?oauth_error=${encodeURIComponent(error)}`);
   }
 
@@ -643,7 +777,7 @@ router.get('/google/callback', async (req, res) => {
     return res.redirect(`/?oauth_error=${encodeURIComponent('Invalid OAuth state — please try again')}`);
   }
   const userId = req.session.oauthUserId;
-  if (!userId) return res.redirect(`/?oauth_error=${encodeURIComponent('OAuth session expired — please try again')}`);
+  if (!userId || req.session.userId !== userId) return res.redirect(`/?oauth_error=${encodeURIComponent('OAuth session expired — please try again')}`);
   const repairAccountId = req.session.oauthRepairAccountId ?? null;
   delete req.session.oauthNonce;
   delete req.session.oauthUserId;
@@ -674,11 +808,26 @@ router.get('/google/callback', async (req, res) => {
     // As for Microsoft: back once the mailbox has answered (bounded), with the outcome kept in
     // the session for the page to read.
     const report = await connectReportFor(signedIn, CALLBACK_CONNECT_WAIT_MS);
-    rememberResult(req, { provider: 'google', accountId: signedIn.accountId, email: signedIn.email, ...report });
+    const outcome = { provider: 'google', accountId: signedIn.accountId, email: signedIn.email, ...report };
+    rememberResult(req, outcome);
+    completeAndroidResult(req, {
+      provider: 'google', result: outcome, userId, repairAccountId,
+    });
     res.redirect('/?oauth_success=google&oauth_result=1');
   } catch (err) {
-    if (err instanceof WrongAccountError) return res.redirect(wrongAccountRedirect(req, err));
+    if (err instanceof WrongAccountError) {
+      completeAndroidResult(req, {
+        provider: 'google',
+        result: { error: 'wrong_account', signedInAs: err.signedInAs, expected: err.expected },
+        userId, repairAccountId,
+      });
+      return res.redirect(wrongAccountRedirect(req, err));
+    }
     console.error('Google OAuth callback error:', err);
+    completeAndroidResult(req, {
+      provider: 'google', result: { provider: 'google', error: 'oauth_failed' },
+      userId, repairAccountId,
+    });
     res.redirect('/?oauth_error=Authentication+failed');
   }
 });

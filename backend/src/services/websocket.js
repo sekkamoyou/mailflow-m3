@@ -1,5 +1,7 @@
 import { WebSocketServer } from 'ws';
 import { recordWsConnect, recordWsDisconnect } from './diagnosticsRing.js';
+import { forgetAndroidAlerts, resumeAndroidAlerts } from './androidAlerts.js';
+import { isUuid } from '../utils/uuid.js';
 
 // Derive the expected origin from APP_URL once at startup.
 // If APP_URL is not set, origin validation is skipped outside production; log a warning so operators know.
@@ -51,7 +53,7 @@ function logRefusedOrigin(origin, host, now = Date.now()) {
   );
 }
 
-// Clients only ever send a small ping, in a single frame. ws otherwise buffers
+// Clients send a small ping or one Android resume request in a single frame. ws otherwise buffers
 // messages of up to 100 MiB for the handler to parse, and holds each fragment
 // of an unfinished message as a view that keeps its whole socket read alive.
 export function createWebSocketServer(server) {
@@ -115,12 +117,26 @@ export function setupWebSocket(wss, sessionMiddleware, imapManager) {
       ws._diagCounted = true;
       console.log(`WebSocket connected for user ${userId}`);
       ws.send(JSON.stringify({ type: 'connected' }));
+      let resumed = false;
       // Attached only after authentication, so a socket still waiting on the
       // session lookup, or already refused, never has its frames parsed.
       ws.on('message', async (data) => {
         try {
           const msg = JSON.parse(data);
           if (msg.type === 'ping') ws.send(JSON.stringify({ type: 'pong' }));
+          if (msg.type === 'android_alerts' && !resumed && isUuid(msg.optIn)) {
+            resumed = true;
+            ws.once('close', (code, reason) => {
+              if (code === 1000 && reason?.toString() === 'android_alerts_stop') {
+                forgetAndroidAlerts(ws.sessionId, msg.optIn).catch(() => console.warn('Android notification cleanup deferred'));
+              }
+            });
+            const snapshot = await resumeAndroidAlerts(userId, ws.sessionId, msg.optIn)
+              .catch(() => ({ type: 'android_alerts_unavailable' }));
+            if (ws.readyState !== 1 || ws.userId !== userId) return;
+            if (!snapshot) ws.close(1008, 'Session ended');
+            else ws.send(JSON.stringify(snapshot));
+          }
         } catch { /* ignore malformed client message */ }
       });
       // Re-establish IMAP connections if the server restarted (skips already-connected accounts)

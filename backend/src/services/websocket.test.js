@@ -3,6 +3,8 @@ import { createServer } from 'node:http';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import WebSocket from 'ws';
 vi.mock('./diagnosticsRing.js', () => ({ recordWsConnect: vi.fn(), recordWsDisconnect: vi.fn() }));
+vi.mock('./androidAlerts.js', () => ({ resumeAndroidAlerts: vi.fn(), forgetAndroidAlerts: vi.fn() }));
+import { forgetAndroidAlerts, resumeAndroidAlerts } from './androidAlerts.js';
 import { closeWebSocketClients, createWebSocketServer, setupWebSocket } from './websocket.js';
 
 function setup(sessionMiddleware, manager = { connectAllForUser: vi.fn().mockResolvedValue() }) {
@@ -49,6 +51,36 @@ describe('WebSocket session binding', () => {
   it('remembers the session that opened the socket, so ending that session can close it', () => {
     const { ws } = setup((_req, _res, next) => next());
     expect(ws).toMatchObject({ userId: 'u1', sessionId: 'sess-1' });
+  });
+  it('allows one valid Android resume per connection, scoped to the authenticated socket only', async () => {
+    const { ws } = setup((_req, _res, next) => next());
+    const optIn = '7a9eb544-a3c0-4805-b33a-b7c628697e04';
+    const snapshot = { type: 'android_alerts', messages: [], tracked: [] };
+    resumeAndroidAlerts.mockResolvedValue(snapshot);
+    ws.emit('message', JSON.stringify({ type: 'android_alerts', optIn: 'bad' }));
+    expect(resumeAndroidAlerts).not.toHaveBeenCalled();
+    const frame = JSON.stringify({ type: 'android_alerts', userId: 'other', sessionId: 'other', optIn });
+    ws.emit('message', frame);
+    ws.emit('message', frame);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(resumeAndroidAlerts).toHaveBeenCalledTimes(1);
+    expect(resumeAndroidAlerts).toHaveBeenCalledWith('u1', 'sess-1', optIn);
+    expect(ws.send).toHaveBeenLastCalledWith(JSON.stringify(snapshot));
+    forgetAndroidAlerts.mockResolvedValue();
+    ws.emit('close', 1000, Buffer.from('android_alerts_stop'));
+    expect(forgetAndroidAlerts).toHaveBeenCalledWith('sess-1', optIn);
+  });
+  it('refuses a revoked session and drops snapshots that finish after disconnect', async () => {
+    const frame = JSON.stringify({ type: 'android_alerts', optIn: '7a9eb544-a3c0-4805-b33a-b7c628697e04' });
+    for (const revoked of [true, false]) {
+      const { ws } = setup((_req, _res, next) => next());
+      resumeAndroidAlerts.mockResolvedValue(revoked ? null : { type: 'android_alerts' });
+      ws.emit('message', frame);
+      if (!revoked) ws.readyState = 3;
+      await new Promise(resolve => setImmediate(resolve));
+      expect(ws.send).toHaveBeenCalledTimes(1);
+      if (revoked) expect(ws.close).toHaveBeenCalledWith(1008, 'Session ended');
+    }
   });
 });
 

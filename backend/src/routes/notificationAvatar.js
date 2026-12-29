@@ -6,6 +6,7 @@ import { gravatarCache } from '../services/gravatarCache.js';
 import { getCachedSenderFavicon, normalizeSenderDomain } from '../services/senderFavicon.js';
 import { verifyNotificationAvatarToken } from '../services/notificationAvatar.js';
 import { sniffImageType } from '../utils/inlineImages.js';
+import { isUuid } from '../utils/uuid.js';
 
 async function png(bytes) {
   if (!bytes?.length || bytes.length > 2 * 1024 * 1024) return null;
@@ -20,7 +21,7 @@ async function png(bytes) {
   } catch { return null; }
 }
 
-export function createNotificationAvatarHandler({ queryFn = query, cachedFavicon = getCachedSenderFavicon } = {}) {
+export function createNotificationAvatarHandler({ queryFn = query, cachedFavicon = getCachedSenderFavicon, native = false } = {}) {
   return async (req, res) => {
     res.set({
       'Cache-Control': 'private, no-store',
@@ -29,13 +30,20 @@ export function createNotificationAvatarHandler({ queryFn = query, cachedFavicon
       'Cross-Origin-Resource-Policy': 'same-origin',
       'Referrer-Policy': 'no-referrer',
     });
-    const capability = verifyNotificationAvatarToken(req.params.token);
-    if (!capability) return res.status(404).end();
+    const capability = native ? null : verifyNotificationAvatarToken(req.params.token);
+    if (native) {
+      if (req.apiToken || !req.session?.userId || !req.sessionID || req.session.locked || !isUuid(req.params.id))
+        return res.status(404).end();
+    } else if (!capability) return res.status(404).end();
     try {
-      // Subscription removal revokes the URL even after browser session expiry.
+      // Native notifications use a live session. Web Push keeps using a signed
+      // capability that is revoked when its subscription is removed.
+      const source = native ? `(SELECT sid AS id, user_id::uuid AS user_id FROM sessions
+        WHERE sid = $1 AND user_id = $3 AND sess->>'userId' = user_id
+        AND expires_at > now() AND COALESCE(sess->>'locked', 'false') = 'false')` : 'push_subscriptions';
       const { rows } = await queryFn(`
         SELECT m.from_email, u.preferences, c.photo_data
-        FROM push_subscriptions p
+        FROM ${source} p
         JOIN users u ON u.id = p.user_id
         JOIN email_accounts a ON a.user_id = p.user_id AND a.enabled = true
         JOIN messages m ON m.account_id = a.id AND m.id = $2 AND m.is_deleted = false
@@ -44,9 +52,10 @@ export function createNotificationAvatarHandler({ queryFn = query, cachedFavicon
           WHERE user_id = p.user_id AND primary_email = lower(m.from_email) AND photo_data IS NOT NULL
           LIMIT 1
         ) c ON true
-        WHERE p.id = $1`, [capability.subscriptionId, capability.messageId]);
+        WHERE p.id = $1`, native ? [req.sessionID, req.params.id, req.session.userId]
+        : [capability.subscriptionId, capability.messageId]);
       const sender = rows[0];
-      if (!sender) return res.status(404).end();
+      if (!sender || (native && sender.preferences?.showMobileAvatars === false)) return res.status(404).end();
       let bytes;
       if (typeof sender.photo_data === 'string' && sender.photo_data.length <= 3 * 1024 * 1024) {
         const encoded = sender.photo_data.startsWith('data:') ? sender.photo_data.split(',')[1] : sender.photo_data;
@@ -69,5 +78,6 @@ export function createNotificationAvatarHandler({ queryFn = query, cachedFavicon
 }
 
 const router = Router();
+router.get('/android/:id', createNotificationAvatarHandler({ native: true }));
 router.get('/:token', createNotificationAvatarHandler());
 export default router;

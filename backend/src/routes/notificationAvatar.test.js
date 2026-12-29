@@ -20,6 +20,14 @@ beforeAll(async () => {
   image = await sharp({ create: { width: 32, height: 32, channels: 4, background: '#6750a4' } }).png().toBuffer();
   path = notificationAvatarUrl(7, MID);
   const app = express();
+  app.get('/api/notification-avatar/android/:id', (req, _res, next) => {
+    if (req.query.session) {
+      req.session = { userId: 'owner', locked: req.query.session === 'locked' };
+      req.sessionID = 'session-one';
+      req.apiToken = req.query.session === 'token';
+    }
+    next();
+  }, createNotificationAvatarHandler({ queryFn, cachedFavicon, native: true }));
   app.get('/api/notification-avatar/:token', createNotificationAvatarHandler({ queryFn, cachedFavicon }));
   server = http.createServer(app);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -37,6 +45,23 @@ beforeEach(() => {
 const request = () => fetch(base + path, { headers: { Cookie: 'unrelated-session=expired' } });
 
 describe('private cached avatars for push notifications', () => {
+  it('allows a native sender image only through the live, unlocked owner session', async () => {
+    const route = base + '/api/notification-avatar/android/';
+    for (const path of [MID, MID + '?session=locked', MID + '?session=token', 'bad-id?session=ok']) {
+      expect((await fetch(route + path)).status).toBe(404);
+    }
+    expect(queryFn).not.toHaveBeenCalled();
+    queryFn.mockResolvedValue({ rows: [{ photo_data: image.toString('base64'), preferences: {} }] });
+    const result = await fetch(route + MID + '?session=ok');
+    expect(result.status).toBe(200);
+    expect(result.headers.get('cache-control')).toBe('private, no-store');
+    expect(queryFn.mock.calls[0][1]).toEqual(['session-one', MID, 'owner']);
+    expect(queryFn.mock.calls[0][0]).toContain('expires_at > now()');
+    expect(queryFn.mock.calls[0][0]).toContain('a.user_id = p.user_id');
+    expect(cachedFavicon).not.toHaveBeenCalled();
+    queryFn.mockResolvedValue({ rows: [{ photo_data: image.toString('base64'), preferences: { showMobileAvatars: false } }] });
+    expect((await fetch(route + MID + '?session=ok')).status).toBe(404);
+  });
   it('serves a normalized contact image without session authentication, scoped to the subscription owner', async () => {
     queryFn.mockResolvedValue({ rows: [{ from_email: EMAIL, photo_data: `data:image/png;base64,${image.toString('base64')}`, preferences: {} }] });
     const res = await request();

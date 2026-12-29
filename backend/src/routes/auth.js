@@ -31,6 +31,7 @@ import { confirmReauth, reauthFor, reauthState, userForReauth } from '../service
 import { sendSystemEmail } from '../services/mailer.js';
 import { DEFAULT_SESSION_DAYS, parseSessionDays, rememberSessionDays, sessionLifetimeMs } from '../services/sessionLifetime.js';
 import { passwordProblem } from '../services/accountRules.js';
+import { issueAndroidGrant, redeemAndroidGrant } from '../services/androidLogin.js';
 import { STASH_TOKEN_RE, putStash, takeStash, clearSessionStashes } from '../services/lockComposeStash.js';
 
 const router = Router();
@@ -53,6 +54,33 @@ function rateLimit(config) {
   };
 }
 const authLimiter = rateLimit(authLimiterConfig);
+
+router.get('/android', (_req, res) => res.json({ pkce: 'S256' }));
+router.post('/android/authorize', authLimiter, issueAndroidGrant);
+router.post('/android/exchange', authLimiter, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (req.apiToken || req.session.userId) return res.status(403).json({ error: 'Sign out first' });
+  const user = await redeemAndroidGrant(req.body?.code, req.body?.verifier);
+  if (!user) return res.status(401).json({ error: 'This app sign-in expired. Please start again.' });
+  await new Promise((resolve, reject) => req.session.regenerate(err => err ? reject(err) : resolve()));
+  req.session.userId = user.id;
+  req.session.username = user.username;
+  req.session.isAdmin = user.is_admin;
+  // Only the provider session link needed for RP-initiated logout follows the new app
+  // session; reauthentication state and pending sign-in data never do.
+  const oidcProviderId = typeof user.oidc_provider_id === 'string' && user.oidc_provider_id
+    ? user.oidc_provider_id : null;
+  const oidcIdToken = typeof user.oidc_id_token === 'string' && user.oidc_id_token ? user.oidc_id_token : null;
+  if (oidcProviderId) {
+    req.session.oidcProviderId = oidcProviderId;
+    if (oidcIdToken) req.session.oidcIdToken = oidcIdToken;
+  }
+  await new Promise((resolve, reject) => req.session.save(err => err ? reject(err) : resolve()));
+  logAuthEvent('android_login', { username: user.username, userId: user.id, ip: req.ip, success: true });
+  res.locals.resetRateLimit?.();
+  imapManager.connectAllForUser(user.id);
+  return res.json({ ok: true });
+});
 
 router.post('/register', authLimiter, async (req, res) => {
   const { username, password, inviteToken } = req.body;

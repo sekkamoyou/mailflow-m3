@@ -5465,7 +5465,7 @@ export class ImapManager {
                 newInboxIds.push(result.rows[0].id);
               }
               if (!parsed.isRead) {
-                newMessages.push({ ...parsed, id: result.rows[0].id, accountId: account.id, folder });
+                newMessages.push({ ...parsed, id: result.rows[0].id, accountId: account.id, folder, category: msgCategory || 'primary' });
               }
               this.maybeClassifyNewMessage(account, result.rows[0].id, parsed);
             }
@@ -5763,7 +5763,7 @@ export class ImapManager {
           // for them or for mark_read-silenced messages would be misleading.
           // Fire-and-forget: push errors are non-fatal.
           if (folder === 'INBOX' && alertMessages.length > 0) {
-            notifyNewMail({ userId: account.user_id, accountName: account.name, alertMessages, alertCount });
+            notifyNewMail({ userId: account.user_id, accountName: account.name, alertMessages, alertCount, notifyIds });
           }
           // Pre-warm the body cache for newly arrived messages so clicking one
           // immediately after receipt doesn't require a live IMAP fetch.
