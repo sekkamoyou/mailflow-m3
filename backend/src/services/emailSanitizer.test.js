@@ -93,8 +93,12 @@ describe('sanitizeEmail — malformed markup', () => {
   });
 
   it('still sanitizes markup nested deeper than the HTML5 rebuild allows', () => {
-    const out = sanitizeEmail(`<html><body>${'<div>'.repeat(5000)}deep text</body></html>`);
-    expect(out).toContain('deep text');
+    expect(sanitizeEmail(`<html><body>${'<div>'.repeat(900)}deep text</body></html>`)).toContain('deep text');
+    // sanitize-html 2.19 stops at 1000 open elements and drops the rest, which deeper nesting
+    // would otherwise make quadratic (GHSA-c66r-83j7-mw2j). Nothing past it gets through unsanitized.
+    const out = sanitizeEmail(`<html><body>${'<div>'.repeat(5000)}too deep<script>alert(1)</script><img src=x onerror=alert(1)></body></html>`);
+    expect(out).not.toContain('too deep');
+    expect(out).not.toMatch(/<script|onerror/i);
   });
 
   it('does not re-create unclosed formatting elements in every later paragraph', () => {
@@ -754,6 +758,42 @@ describe('sanitizeSignature', () => {
     expect(sanitizeSignature('')).toBe('');
   });
 });
+
+// ── text direction in outgoing mail (#765) ─────────────────────────────────
+
+for (const [name, sanitize] of [['sanitizeComposeBody', sanitizeComposeBody], ['sanitizeSignature', sanitizeSignature]]) {
+  describe(`${name}: text direction`, () => {
+    it('keeps the direction the composer writes on headings, paragraphs and lists', () => {
+      const html = '<h2 dir="rtl">عنوان</h2><p dir="rtl">مرحبا (غدا).</p><ul dir="rtl"><li><p dir="rtl">بند</p></li></ul>'
+        + '<ol dir="rtl"><li><p>بند</p></li></ol><p dir="ltr">Hello.</p><p dir="auto">Hello.</p>';
+      expect(sanitize(html)).toBe(html);
+    });
+
+    it('keeps it on a wrapper written in HTML mode', () => {
+      const html = '<div dir="rtl"><p>مرحبا.</p><table><tbody><tr><td dir="ltr">MailFlow</td></tr></tbody></table></div>';
+      expect(sanitize(html)).toBe(html);
+    });
+
+    it('keeps it on a link, next to the attributes links are given', () => {
+      const out = sanitize('<a dir="rtl" href="https://example.com">رابط</a>');
+      expect(out).toContain('dir="rtl"');
+      expect(out).toContain('href="https://example.com"');
+      expect(out).toContain('rel="noopener noreferrer"');
+    });
+
+    it('writes it in lower case', () => {
+      expect(sanitize('<p dir=" RTL ">مرحبا.</p>')).toBe('<p dir="rtl">مرحبا.</p>');
+    });
+
+    it.each(['sideways', '', 'rtl ltr', 'rtl;', 'javascript:alert(1)'])('drops dir=%j, which is not a direction', (dir) => {
+      expect(sanitize(`<p dir="${dir}">Hello.</p>`)).toBe('<p>Hello.</p>');
+    });
+
+    it('adds none to a block that has none', () => {
+      expect(sanitize('<p>Hello.</p><ul><li>One</li></ul>')).toBe('<p>Hello.</p><ul><li>One</li></ul>');
+    });
+  });
+}
 
 // ── outgoing hrefs must survive the send path ───────────────────────────────────────────
 //

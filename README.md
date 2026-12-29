@@ -820,7 +820,7 @@ MailFlow remains a self-hosted web app, but the repository includes native wrapp
 - On first launch, the native wrapper prompts for the MailFlow server URL, such as `https://mail.your-domain.com`, stores it locally, and connects to that server.
 - Native package sources live under `frontend/packages`.
 
-Prebuilt apps for Windows, macOS, Linux and Android are attached to each [GitHub release](https://github.com/maathimself/mailflow/releases/latest). To build them yourself from source:
+Prebuilt apps for Windows, macOS, Linux and Android are attached to each [GitHub release](https://github.com/maathimself/mailflow/releases/latest). The Android app is also on [Google Play](https://play.google.com/store/apps/details?id=sh.mailflow.app). To build them yourself from source:
 
 ```bash
 cd frontend
@@ -843,6 +843,8 @@ MailFlow is free and open source, and built and maintained by one person. Sponso
 
 <a href="https://github.com/Samuarcher" title="Samuarcher"><img src="https://avatars.githubusercontent.com/u/3508826?s=192&amp;u=b51d075a84fc497706806bb220253de08683bf1c&amp;v=4" width="48" height="48" alt="Samuarcher" style="border-radius:50%;margin:4px"></a>
 <a href="https://github.com/GabrielNatucci" title="GabrielNatucci"><img src="https://avatars.githubusercontent.com/u/95428236?s=192&amp;u=1ce0da80c47a676c46fa6e2e22806ab2dc16b870&amp;v=4" width="48" height="48" alt="GabrielNatucci" style="border-radius:50%;margin:4px"></a>
+<a href="https://github.com/philweber" title="philweber"><img src="https://avatars.githubusercontent.com/u/1858352?s=192&amp;u=e29467571ace97634ed0c00f39e30bbb16d84266&amp;v=4" width="48" height="48" alt="philweber" style="border-radius:50%;margin:4px"></a>
+<a href="https://github.com/euklid123" title="euklid123"><img src="https://avatars.githubusercontent.com/u/68469912?s=192&amp;u=348cde708f1ec860b85ff6d762e4dc0434792a75&amp;v=4" width="48" height="48" alt="euklid123" style="border-radius:50%;margin:4px"></a>
 
 #### Past supporters
 
