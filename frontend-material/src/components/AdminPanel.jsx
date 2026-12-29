@@ -1522,7 +1522,7 @@ function AppBrandingSettings() {
 // ─── Themes Tab ───────────────────────────────────────────────────────────────
 function ThemesTab() {
   const { t } = useTranslation();
-  const { theme, setTheme, colorPalette, customColor, setColorPalette, darkEmailBodies, setDarkEmailBodies } = useStore();
+  const { user, theme, setTheme, colorPalette, customColor, setColorPalette, darkEmailBodies, setDarkEmailBodies } = useStore();
   const [customDraft, setCustomDraft] = useState(customColor);
   const [customError, setCustomError] = useState(false);
   const customHintId = useId();
@@ -1603,9 +1603,9 @@ function ThemesTab() {
         </form>}
       </fieldset>
 
-      <p role="note" style={{ marginTop: 24, padding: 16, background: 'var(--md-sys-color-surface-container)', borderRadius: 'var(--md-sys-shape-corner-medium)', color: 'var(--md-sys-color-on-surface-variant)' }}>
+      {user?.isAdmin && <p role="note" data-testid="custom-css-section" style={{ marginTop: 24, padding: 16, background: 'var(--md-sys-color-surface-container)', borderRadius: 'var(--md-sys-shape-corner-medium)', color: 'var(--md-sys-color-on-surface-variant)' }}>
         {t('admin.appearance.materialCustomCssNote')}
-      </p>
+      </p>}
       <AppBrandingSettings />
     </div>
   );
@@ -7765,7 +7765,9 @@ function SecurityTab() {
       api_token_created:   t('admin.security.eventApiTokenCreated'),
       api_token_revoked:   t('admin.security.eventApiTokenRevoked'),
       api_token_auth_fail: t('admin.security.eventApiTokenAuthFail'),
-      admin_sign_in_code: t('admin.security.eventAdminSignInCode'),
+      admin_sign_in_code:  t('admin.security.eventAdminSignInCode'),
+      sso_match_refused:   t('admin.security.eventSsoMatchRefused'),
+      admin_username_confirm: t('admin.security.eventAdminUsernameConfirm'),
     };
     return map[type] || type;
   };

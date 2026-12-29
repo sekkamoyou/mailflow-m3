@@ -103,6 +103,10 @@ const { bodyCache } = await import('../utils/bodyCache.js');
 beforeEach(() => bodyCache.clear());
 const { shortcutBus } = await import('../utils/shortcutBus.js');
 const { api } = await import('../utils/api.js');
+const { pendingDeleteMap, completedDeleteMap, clearDeleteGuard } = await import('../utils/pendingDeletes.js');
+// A conversation action holds its messages out of the list for a while after it commits (#860), on
+// a timer a test does not wait out: one test's hold would hide the same ids in the next.
+beforeEach(() => { [...pendingDeleteMap.keys(), ...completedDeleteMap.keys()].forEach(clearDeleteGuard); });
 const { useGtdTriage } = await import('../hooks/useGtdTriage.js');
 
 let root;
@@ -1485,14 +1489,13 @@ describe('a conversation another account also received', () => {
     }
   });
 
-  test('with no row of the conversation listed, an action that leaves the opened message there clears the pane', async () => {
-    // Snooze takes only the newest inbox copy, so the older message opened from a notification is
-    // not among what it takes, and there is no row to open the next one from.
+  test('snoozing from a notification includes the older inbox copy and clears the unlisted pane', async () => {
     const M1 = { ...THREAD[0], thread_id: '<1@x>' };
     await open({ selected: M1, threadMessages: { '__dl_m1': [M1] }, rows: [] });
     await click(button('contextMenu.snooze.label'));
     await commitWindow(menuEntry('contextMenu.snooze.threeHours'));
     assert.ok(requests.some(r => /\/messages\/m3\/snooze$/.test(r.url)), 'acct\'s newest inbox copy is snoozed');
+    assert.deepEqual(requests.find(r => r.url.endsWith('/messages/m3/snooze')).body.with, ['m1']);
     assert.equal(useStore.getState().selectedMessageId, null, 'and the pane clears');
   });
 

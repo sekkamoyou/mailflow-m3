@@ -32,12 +32,19 @@ import { TableHeader } from '@tiptap/extension-table-header';
 import { TableCell } from '@tiptap/extension-table-cell';
 import { ComposerLink } from '../utils/editorLink.js';
 import { PasteWithoutPageColors } from '../utils/editorPaste.js';
+import { BlockDirection } from '../utils/editorDirection.js';
 import { pasteWithoutPageColors } from '../utils/contentEditablePaste.js';
 import { copyToClipboard } from '../utils/clipboard.js';
 import { resolveInitialFrom } from '../utils/defaultSender.js';
 import { initialComposeFocus, isComposeSendShortcut, isSendLaterShortcut } from '../utils/composeFromMessage.js';
 import { unproxyImages } from '../utils/imageProxy.js';
 import { autoListsOf, openAutoRecipients, replyTypeFields, swapAccountFields } from '../utils/autoRecipients.js';
+import {
+  applyRecipientPaste,
+  isUnfinishedMailto,
+  parseRecipientList,
+  readPastedRecipientText,
+} from '../utils/recipientInput.js';
 import { resolveSignatureEnabled } from '../utils/composeSignature.js';
 import { undoWindowMs, trackHeldSend, reopenCompose, sendErrorText } from '../utils/heldSend.js';
 import { openSentMessage } from '../utils/openSentMessage.js';
@@ -208,46 +215,51 @@ function normalizeTo(arr) {
 }
 
 // Parse a normalizeTo string (or raw value) into an array of chips.
-// Splits on commas that are not inside quoted strings ("...") or angle brackets (<...>),
-// so display names like "Smith, John <j@example.com>" are kept intact.
+// Splits on commas and line breaks outside quoted strings ("...") or angle brackets (<...>),
+// keeping display names like "Smith, John <j@example.com>" intact, and strips `mailto:` prefixes.
 export function parseChips(val) {
-  return splitRecipients(typeof val === 'string' ? val : normalizeTo(val)).parts;
+  return parseRecipientList(typeof val === 'string' ? val : normalizeTo(val)).parts;
+}
+
+// What `mailto:` links still typed in the recipient fields name for Cc and Bcc (`?cc=`, `?bcc=`).
+// A link committed to chips hands these to the composer at once (addCopies); this is for text
+// sent or saved while still in a field.
+export function pendingCopies(...inputs) {
+  const cc = [];
+  const bcc = [];
+  for (const text of inputs) {
+    const parsed = parseRecipientList(text || '');
+    cc.push(...parsed.cc);
+    bcc.push(...parsed.bcc);
+  }
+  return { cc, bcc };
+}
+
+// The bare address of a recipient chip, without case, to tell whether a field already has it.
+const chipAddressKey = (chip) => {
+  const text = String(chip || '');
+  const open = text.lastIndexOf('<');
+  const close = text.lastIndexOf('>');
+  return (open >= 0 && close > open ? text.slice(open + 1, close) : text).trim().toLowerCase();
+};
+
+// `extra` added to `chips`, leaving out addresses the field already has.
+export function withNewChips(chips, extra) {
+  const have = new Set(chips.map(chipAddressKey));
+  const added = [];
+  for (const chip of extra) {
+    const key = chipAddressKey(chip);
+    if (!key || have.has(key)) continue;
+    have.add(key);
+    added.push(chip);
+  }
+  return added.length ? [...chips, ...added] : chips;
 }
 
 // True while the text ends inside a quoted name or <...>, where a typed comma belongs to the
-// address being written ("Coffin, Doug" <doug@example.com>) rather than ending it.
+// address being written ("Smith, John" <john@example.com>) rather than ending it.
 export function endsInsideRecipient(str) {
-  return splitRecipients(str || '').open;
-}
-
-function splitRecipients(str) {
-  if (!str) return { parts: [], open: false };
-  const parts = [];
-  let current = '';
-  let inQuote = false;
-  let inAngle = false;
-  for (let i = 0; i < str.length; i++) {
-    const ch = str[i];
-    if (ch === '"' && !inAngle) {
-      inQuote = !inQuote;
-      current += ch;
-    } else if (ch === '<' && !inQuote) {
-      inAngle = true;
-      current += ch;
-    } else if (ch === '>' && !inQuote) {
-      inAngle = false;
-      current += ch;
-    } else if (ch === ',' && !inQuote && !inAngle) {
-      const trimmed = current.trim();
-      if (trimmed) parts.push(trimmed);
-      current = '';
-    } else {
-      current += ch;
-    }
-  }
-  const trimmed = current.trim();
-  if (trimmed) parts.push(trimmed);
-  return { parts, open: inQuote || inAngle };
+  return parseRecipientList(str || '').open;
 }
 
 function resolveFrom(val) {
@@ -274,6 +286,7 @@ export function createComposeExtensions(placeholder) {
     FontSize,
     PasteWithoutPageColors,
     TextAlign.configure({ types: ['heading', 'paragraph'] }),
+    BlockDirection,
     ResizableImage.configure({ inline: true, allowBase64: true }),
     Table.configure({ resizable: false }),
     TableRow,
@@ -441,6 +454,12 @@ export default function ComposeModal() {
   // raises the keyboard only for focus given while it is handling the tap.
   const openCc = () => { flushSync(() => setShowCc(true)); ccInputRef.current?.focus(); };
   const openBcc = () => { flushSync(() => setShowBcc(true)); bccInputRef.current?.focus(); };
+  // Recipients a pasted or typed `mailto:` names for Cc or Bcc, in whichever field it went: into
+  // those fields, shown if they were hidden.
+  const addCopies = ({ cc = [], bcc = [] }) => {
+    if (cc.length) { setCcChips(prev => withNewChips(prev, cc)); setShowCc(true); }
+    if (bcc.length) { setBccChips(prev => withNewChips(prev, bcc)); setShowBcc(true); }
+  };
 
   // Re-apply on mount — guards against Zustand state not being ready during first render
   useEffect(() => {
@@ -993,7 +1012,7 @@ export default function ComposeModal() {
     const currentText = plaintextEmail ? body
       : (htmlMode ? stripTags(htmlSource) : (editor?.getText({ blockSeparator: '\n' }) ?? ''));
 
-    const toStr = [...toChips, ...(toInput.trim() ? [toInput.trim()] : [])].join(', ');
+    const toStr = [...toChips, ...parseChips(toInput)].join(', ');
     const PROMPTS = {
       draft: {
         system: 'You are a professional email writing assistant. Write a complete, well-structured email based on the provided subject and recipient context. Return only the email body text. Use plain text with no markdown or HTML. Use double newlines between paragraphs.',
@@ -1137,7 +1156,7 @@ export default function ComposeModal() {
       return null;
     }
     const { accountId, aliasId } = resolveFrom(fromValue);
-    const toFinal = [...toChips, ...(toInput.trim() ? [toInput.trim()] : [])];
+    const toFinal = [...toChips, ...parseChips(toInput)];
     if (!toFinal.length || !accountId) return null;
 
     if (!skipSubjectWarn && subject.trim() === '') {
@@ -1168,10 +1187,11 @@ export default function ComposeModal() {
   // The message as Send, Send later and Update send it (design 5.1): the request body without
   // the undo window and the draft pointer, and what the composer needs to put it back.
   const buildSendPayload = (accountId, aliasId) => {
-    const toFinal = [...toChips, ...(toInput.trim() ? [toInput.trim()] : [])];
+    const toFinal = [...toChips, ...parseChips(toInput)];
     const bodyToSend = plaintextEmail ? body : (htmlMode ? htmlSource : (editor?.getHTML() ?? ''));
-    const ccFinal = [...ccChips, ...(ccInput.trim() ? [ccInput.trim()] : [])];
-    const bccFinal = [...bccChips, ...(bccInput.trim() ? [bccInput.trim()] : [])];
+    const typedCopies = pendingCopies(toInput, ccInput, bccInput);
+    const ccFinal = withNewChips([...ccChips, ...parseChips(ccInput)], typedCopies.cc);
+    const bccFinal = withNewChips([...bccChips, ...parseChips(bccInput)], typedCopies.bcc);
     // Taken with the recipients it describes: From stays usable while the request is out.
     const autoAtSend = autoRef.current;
     const sentQuotedHtml = !plaintextEmail && (quotedBodyHtml != null || quotedHtmlRef.current)
@@ -1735,9 +1755,9 @@ export default function ComposeModal() {
   const isDirty = () => composeSwitchRef.current.isDirty();
   snapshotRef.current = () => ({
     fromValue,
-    to: [...toChips, ...(toInput.trim() ? [toInput.trim()] : [])],
-    cc: [...ccChips, ...(ccInput.trim() ? [ccInput.trim()] : [])],
-    bcc: [...bccChips, ...(bccInput.trim() ? [bccInput.trim()] : [])],
+    to: [...toChips, ...parseChips(toInput)],
+    cc: withNewChips([...ccChips, ...parseChips(ccInput)], pendingCopies(toInput, ccInput, bccInput).cc),
+    bcc: withNewChips([...bccChips, ...parseChips(bccInput)], pendingCopies(toInput, ccInput, bccInput).bcc),
     subject,
     body: plaintextEmail ? body : htmlMode ? htmlSource : editor?.isEmpty ? '' : editor?.getHTML() ?? '',
     bodyIsHtml: !plaintextEmail,
@@ -2279,7 +2299,7 @@ export default function ComposeModal() {
   );
 
   // Send later and Update: what can go now, and what scheduling shows over the composer.
-  const noRecipients = toChips.length === 0 && !toInput.trim();
+  const noRecipients = toChips.length === 0 && parseChips(toInput).length === 0;
   const sendDisabled = sending || noRecipients || Boolean(scheduledEdit && !holdReady);
   const sendLabel = scheduledEdit ? t('compose.scheduleSend.edit.update') : t('compose.send');
   const closeQuestion = () => setScheduleQuestion(null);
@@ -2651,6 +2671,7 @@ export default function ComposeModal() {
               autoFocus={initialFocus === 'to'}
               inputStyle={mobileInputStyle}
               getSuggestions={getSuggestions}
+              onCopies={addCopies}
               containerStyle={{ padding: 0 }}
             />
             {(!showCc || !showBcc) && (
@@ -2684,6 +2705,7 @@ export default function ComposeModal() {
                 inputRef={ccInputRef}
                 inputStyle={mobileInputStyle}
                 getSuggestions={getSuggestions}
+                onCopies={addCopies}
                 containerStyle={{ padding: 0 }}
               />
             </div>
@@ -2700,6 +2722,7 @@ export default function ComposeModal() {
                 inputRef={bccInputRef}
                 inputStyle={mobileInputStyle}
                 getSuggestions={getSuggestions}
+                onCopies={addCopies}
                 containerStyle={{ padding: 0 }}
               />
             </div>
@@ -3295,6 +3318,7 @@ export default function ComposeModal() {
             autoFocus={initialFocus === 'to'}
             inputStyle={{ ...inputStyle, borderBottom: 'none', padding: '6px 4px' }}
             getSuggestions={getSuggestions}
+            onCopies={addCopies}
           />
           {(!showCc || !showBcc) && (
             <div className="compose-ccbcc-quickadd" style={{ display: 'flex', flexShrink: 0 }}>
@@ -3323,6 +3347,7 @@ export default function ComposeModal() {
               inputRef={ccInputRef}
               inputStyle={{ ...inputStyle, borderBottom: 'none', padding: '6px 4px' }}
               getSuggestions={getSuggestions}
+              onCopies={addCopies}
             />
           </div>
         )}
@@ -3338,6 +3363,7 @@ export default function ComposeModal() {
               inputRef={bccInputRef}
               inputStyle={{ ...inputStyle, borderBottom: 'none', padding: '6px 4px' }}
               getSuggestions={getSuggestions}
+              onCopies={addCopies}
             />
           </div>
         )}
@@ -3848,6 +3874,16 @@ function Sep() {
   return <span style={{ width: 1, background: 'var(--border-subtle)', margin: '2px 4px', alignSelf: 'stretch' }} />;
 }
 
+function DirectionIcon({ rtl, size }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <path d="M19 3h-8a3.5 3.5 0 0 0 0 7h2"/><line x1="13" y1="3" x2="13" y2="14"/><line x1="17" y1="3" x2="17" y2="14"/>
+      <line x1="4" y1="19" x2="20" y2="19"/>
+      {rtl ? <polyline points="7 16 4 19 7 22"/> : <polyline points="17 16 20 19 17 22"/>}
+    </svg>
+  );
+}
+
 function ColorMenuSection({ title, colors, activeColor, onColor, onClear, clearLabel, customColorLabel, noColorLabel, showNoColor, showClear = true }) {
   const customInputRef = useRef(null);
   const customColor = /^#[0-9a-f]{6}$/i.test(activeColor || '') ? activeColor : '#000000';
@@ -4100,9 +4136,11 @@ export function RichToolbar({ editor, onAttach, onInsertImage, signatureControl,
       bulletList: ed.isActive('bulletList'),
       orderedList: ed.isActive('orderedList'),
       link: ed.isActive('link'),
-      alignLeft: ed.isActive({ textAlign: 'left' }) || !ed.isActive({ textAlign: 'center' }) && !ed.isActive({ textAlign: 'right' }) && !ed.isActive({ textAlign: 'justify' }),
+      alignLeft: ed.isActive({ textAlign: 'left' }) || !ed.isActive({ dir: 'rtl' }) && !ed.isActive({ textAlign: 'center' }) && !ed.isActive({ textAlign: 'right' }) && !ed.isActive({ textAlign: 'justify' }),
       alignCenter: ed.isActive({ textAlign: 'center' }),
-      alignRight: ed.isActive({ textAlign: 'right' }),
+      alignRight: ed.isActive({ textAlign: 'right' }) || ed.isActive({ dir: 'rtl' }) && !ed.isActive({ textAlign: 'left' }) && !ed.isActive({ textAlign: 'center' }) && !ed.isActive({ textAlign: 'justify' }),
+      directionLtr: ed.isActive({ dir: 'ltr' }),
+      directionRtl: ed.isActive({ dir: 'rtl' }),
       color: ed.getAttributes('textStyle').color,
       backgroundColor: ed.getAttributes('textStyle').backgroundColor,
       fontFamily: ed.getAttributes('textStyle').fontFamily,
@@ -4314,6 +4352,8 @@ export function RichToolbar({ editor, onAttach, onInsertImage, signatureControl,
               {mtb(es.alignLeft, 'Align left', e => { e.preventDefault(); editor.chain().focus().setTextAlign('left').run(); }, <MaterialIcon name="format_align_left" />)}
               {mtb(es.alignCenter, 'Align center', e => { e.preventDefault(); editor.chain().focus().setTextAlign('center').run(); }, <MaterialIcon name="format_align_center" />)}
               {mtb(es.alignRight, 'Align right', e => { e.preventDefault(); editor.chain().focus().setTextAlign('right').run(); }, <MaterialIcon name="format_align_right" />)}
+              {mtb(es.directionLtr, t('compose.toolbar.directionLtr'), e => { e.preventDefault(); editor.chain().focus().setTextDirection('ltr').run(); }, <DirectionIcon size={15} />)}
+              {mtb(es.directionRtl, t('compose.toolbar.directionRtl'), e => { e.preventDefault(); editor.chain().focus().setTextDirection('rtl').run(); }, <DirectionIcon rtl size={15} />)}
               <Sep />
               {mtb(es.bulletList, 'Bullet list', e => { e.preventDefault(); editor.chain().focus().toggleBulletList().run(); }, <MaterialIcon name="format_list_bulleted" />)}
               {mtb(es.orderedList, 'Numbered list', e => { e.preventDefault(); editor.chain().focus().toggleOrderedList().run(); }, <MaterialIcon name="format_list_numbered" />)}
@@ -4358,6 +4398,8 @@ export function RichToolbar({ editor, onAttach, onInsertImage, signatureControl,
           <MaterialIcon name="format_align_center" />)}
         {tb(es.alignRight, 'Align right', e => { e.preventDefault(); editor.chain().focus().setTextAlign('right').run(); },
           <MaterialIcon name="format_align_right" />)}
+        {tb(es.directionLtr, t('compose.toolbar.directionLtr'), e => { e.preventDefault(); editor.chain().focus().setTextDirection('ltr').run(); }, <DirectionIcon size={13} />)}
+        {tb(es.directionRtl, t('compose.toolbar.directionRtl'), e => { e.preventDefault(); editor.chain().focus().setTextDirection('rtl').run(); }, <DirectionIcon rtl size={13} />)}
 
         <Sep />
 
@@ -4645,7 +4687,7 @@ function AttachmentChips({ attachments, onRemove, mobile }) {
   );
 }
 
-function ChipInput({ chips, onChipsChange, value, onChange, label, placeholder, autoFocus, inputRef: givenInputRef, inputStyle, getSuggestions, containerStyle }) {
+function ChipInput({ chips, onChipsChange, value, onChange, label, placeholder, autoFocus, inputRef: givenInputRef, inputStyle, getSuggestions, containerStyle, onCopies }) {
   const { t } = useTranslation();
   const uiScale = useUiScale();
   const [suggestions, setSuggestions] = useState([]);
@@ -4686,24 +4728,71 @@ function ChipInput({ chips, onChipsChange, value, onChange, label, placeholder, 
 
   const clearSuggestions = () => { setSuggestions([]); setSuggIdx(-1); setDropStyle(null); };
 
-  // A pasted list ("Ann <ann@x.com>, Bob <bob@x.com>") becomes one chip per address (#806).
+  // A pasted list ("Ann <ann@x.com>, Bob <bob@x.com>") becomes one chip per address (#806),
+  // and `mailto:` prefixes are stripped automatically.
+  // Cc and Bcc recipients of a `mailto:` go to those fields (see addCopies). Called after this
+  // field's own onChipsChange: in the Cc or Bcc field that sets the chips outright, and would
+  // drop what addCopies queued before it.
+  const routeCopies = ({ cc = [], bcc = [] } = {}) => {
+    if (cc.length || bcc.length) onCopies?.({ cc, bcc });
+  };
+
   const commitInput = () => {
-    const recipients = parseChips(value);
-    if (recipients.length) { onChipsChange([...chips, ...recipients]); onChange(''); }
+    const parsed = parseRecipientList(value);
+    const recipients = parsed.parts;
+    const copied = parsed.cc.length > 0 || parsed.bcc.length > 0;
+    if (recipients.length) onChipsChange([...chips, ...recipients]);
+    routeCopies(parsed);
+    if (recipients.length || copied || (value.trim() && !isUnfinishedMailto(value))) onChange('');
     clearSuggestions();
   };
 
   const handlePaste = (event) => {
-    const text = event.clipboardData?.getData('text/plain');
-    if (!text) return;
+    const pastedText = readPastedRecipientText(event.clipboardData);
+    if (!pastedText) return;
     const input = event.currentTarget;
-    const combined = value.slice(0, input.selectionStart) + text + value.slice(input.selectionEnd);
-    const recipients = parseChips(combined);
-    if (recipients.length < 2) return;
+    const start = input.selectionStart ?? value.length;
+    const end = input.selectionEnd ?? value.length;
+    const result = applyRecipientPaste({ value, selectionStart: start, selectionEnd: end, pastedText });
+    if (!result) return;
     event.preventDefault();
-    onChipsChange([...chips, ...recipients]);
-    onChange('');
-    clearSuggestions();
+    if (result.kind === 'chips') {
+      onChipsChange([...chips, ...result.recipients]);
+      onChange('');
+      clearSuggestions();
+      routeCopies(result);
+    } else {
+      onChange(result.value);
+      routeCopies(result);
+      if (end < value.length && typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          if (document.activeElement === input) {
+            try { input.setSelectionRange(result.caret, result.caret); } catch { /* intentional */ }
+          }
+        });
+      }
+    }
+  };
+
+  const handleChange = (e) => {
+    const nextValue = e.target.value;
+    const inputType = e.nativeEvent?.inputType;
+    if (inputType === 'insertFromPaste' || inputType === 'insertFromDrop') {
+      const parsed = parseRecipientList(nextValue);
+      if (parsed.parts.length >= 2) {
+        onChipsChange([...chips, ...parsed.parts]);
+        onChange('');
+        clearSuggestions();
+        routeCopies(parsed);
+        return;
+      }
+      if (parsed.strippedMailto) {
+        onChange(parsed.parts[0] || '');
+        routeCopies(parsed);
+        return;
+      }
+    }
+    onChange(nextValue);
   };
 
   const commitSuggestion = (contact) => {
@@ -4725,8 +4814,9 @@ function ChipInput({ chips, onChipsChange, value, onChange, label, placeholder, 
       // validation at send time.
       if (e.key === 'Enter' || e.key === 'Tab') {
         e.preventDefault();
+        const parsed = parseChips(value);
         if (suggIdx >= 0) commitSuggestion(suggestions[suggIdx]);
-        else if (parseChips(value).length > 1 || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())) commitInput();
+        else if (parsed.length > 1 || (parsed.length === 1 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(parsed[0]))) commitInput();
         else commitSuggestion(suggestions[0]);
         return;
       }
@@ -4750,8 +4840,10 @@ function ChipInput({ chips, onChipsChange, value, onChange, label, placeholder, 
   const startEdit = (i) => {
     const chipText = chips[i];
     const rest = chips.filter((_, j) => j !== i);
-    const pending = value.trim();
-    onChipsChange(pending ? [...rest, pending] : rest);
+    const pendingParse = parseRecipientList(value);
+    const pending = pendingParse.parts;
+    onChipsChange(pending.length ? [...rest, ...pending] : rest);
+    routeCopies(pendingParse);
     onChange(chipText);
     clearSuggestions();
     setMenu(null);
@@ -4817,7 +4909,7 @@ function ChipInput({ chips, onChipsChange, value, onChange, label, placeholder, 
         ref={inputRef}
         type="text"
         value={value}
-        onChange={e => onChange(e.target.value)}
+        onChange={handleChange}
         onKeyDown={handleKeyDown}
         onBlur={commitInput}
         aria-label={label}

@@ -381,6 +381,13 @@ html[lang=ko] :is(.md-button, .nav-item, .admin-tab) { word-break: keep-all; }
 .md-sender-avatar input.md-avatar-selection { position: absolute; inset: 0; width: 48px; height: 48px; margin: 0; opacity: 0; cursor: pointer; }
 .md-avatar-target.md-button { position: absolute; inset: 0; width: 48px; height: 48px; min-width: 48px; min-height: 48px; padding: 0; margin: 0; background: transparent; }
 .md-avatar-target.md-button::before { inset: 0; }
+@media (hover: hover) and (pointer: fine) {
+  .md-avatar-target.md-button:hover { background: var(--md-sys-color-surface-container-highest); }
+  .md-avatar-target.md-button:hover::after {
+    inset: 15px; background: transparent; opacity: 1;
+    border: 2px solid var(--md-sys-color-on-surface-variant); border-radius: 3px;
+  }
+}
 .md-sender-avatar:has(:focus-visible) { outline: 3px solid var(--md-sys-color-primary); outline-offset: 3px; }
 /* Preserve a 48px target while keeping the glyph row at 32px. */
 .md-row-inline-action.md-button { height: 40px; min-height: 40px; min-width: 40px; margin: -4px 4px; padding: 0; }

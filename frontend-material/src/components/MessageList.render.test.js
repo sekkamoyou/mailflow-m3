@@ -487,6 +487,35 @@ describe('MessageList — configurable hover quick actions (#440)', () => {
     return [...row.querySelectorAll('button[title]')].map(b => b.getAttribute('title'));
   };
 
+  for (const result of ['fresh', 'missing', 'error']) {
+    test(`thread snooze checks current membership before posting (${result})`, async () => {
+      const head = { ...THREAD, id: 'sn-head-' + result, thread_id: 'sn-thread-' + result };
+      const older = { ...head, id: 'sn-old', message_id: '<sn-old@test>' };
+      ROUTES[`/mail/thread?id=${head.thread_id}&folder=INBOX`] = [result === 'error' ? 503 : 200, { messages: result === 'missing' ? [] : [
+        older, head, { ...older, id: 'foreign', account_id: 'other' },
+        { ...older, id: 'draft', is_draft: true, message_id: '<draft@test>' },
+      ] }];
+      await mount({ rows: [head], threadedView: true });
+      await React.act(async () => useStore.setState({
+        hoverQuickActions: true, hoverActionSet: ['snooze'], threadMessages: { [head.thread_id]: [head] },
+      }));
+      const row = container.querySelector(`[data-msgid="${head.id}"]`);
+      await React.act(async () => (row.querySelector('[draggable]') || row)
+        .dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true })));
+      await React.act(async () => row.querySelector('button[title="contextMenu.snooze.label"]').click());
+      const choice = [...document.querySelectorAll('*')].find(el => el.textContent === 'contextMenu.snooze.threeHours');
+      await React.act(async () => choice.click());
+      const post = CALLS.find(c => c.path.endsWith(`/${head.id}/snooze`));
+      if (result === 'fresh') {
+        assert.deepEqual(post.body.with, [older.id]);
+        assert.ok(!useStore.getState().threadMessages[head.thread_id]);
+      } else {
+        assert.equal(post, undefined);
+        assert.ok(useStore.getState().messages.some(m => m.id === head.id));
+      }
+    });
+  }
+
   test('the configured set picks which buttons render, in canonical order', async () => {
     await mount({ rows: [MESSAGE], threadedView: false });
     await React.act(async () => { useStore.setState({ hoverActionSet: ['archive', 'snooze', 'delete'] }); });

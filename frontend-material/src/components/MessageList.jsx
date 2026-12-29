@@ -22,7 +22,7 @@ import { useMobile, useCoarsePointer } from '../hooks/useMobile.js';
 import { isAccountInUnifiedInbox } from '../utils/unifiedInbox.js';
 import { shouldSyncFolder, folderSyncKey } from '../utils/folderSync.js';
 import { resolveThreadMessages } from '../utils/threadActions.js';
-import { keepDraftsApart } from '../utils/conversationActions.js';
+import { keepDraftsApart, snoozeCompanions } from '../utils/conversationActions.js';
 import { unreadDeltaByAccount } from '../utils/countSnapshots.js';
 import { splitDraftSignature } from '../utils/draftSignature.js';
 import { draftAttachmentFields } from '../utils/openSavedDraft.js';
@@ -2606,8 +2606,31 @@ function MailboxList({ searchHost }) {
         const snoozedMsg = message;
         const untilIso = data;
         if (!untilIso) break;
+        // A thread row stands for the conversation's messages in this folder, some of which only
+        // the subject grouped with it (#923). Check the live row before sending companion ids:
+        // a stale expansion or an empty reply must not silently snooze just part of the thread.
+        const threadRow = isThreadListRow(snoozedMsg);
+        const threadId = snoozedMsg.thread_id || snoozedMsg.id;
+        const companionsRead = threadRow
+          ? api.getThread(threadId, snoozedMsg.folder, isUnified).then(({ messages }) => {
+            const anchor = messages?.find(m => m.id === snoozedMsg.id && m.account_id === snoozedMsg.account_id
+              && m.folder === snoozedMsg.folder && !m.is_draft);
+            if (!anchor) throw new Error('Snooze target is no longer in the conversation');
+            return snoozeCompanions(messages, anchor).map(m => m.id);
+          })
+          : Promise.resolve([]);
+        const aggregateUnread = Number.parseInt(snoozedMsg.unread_count, 10);
+        const snoozeUnread = threadRow && Number.isFinite(aggregateUnread)
+          ? aggregateUnread : (snoozedMsg.is_read ? 0 : 1);
+        // Held like the other actions (#860): a list fetched before the request lands still has the
+        // row, and showed it again until the next reload.
+        const viewKey = archiveViewKeyRef.current;
+        refreshRequestRef.current.invalidate();
+        const snoozeHold = holdRemoval([snoozedMsg, threadRow &&
+          threadDeleteGuardKey(threadId, snoozedMsg.folder, snoozedMsg.account_id)]);
         removeMessage(snoozedMsg.id);
-        if (!snoozedMsg.is_read) decrementUnread(snoozedMsg.account_id);
+        if (threadRow && expandedThreadId === threadId) setExpandedThreadId(null);
+        if (snoozeUnread > 0) decrementUnread(snoozedMsg.account_id, snoozeUnread);
         if (selectedIds.has(snoozedMsg.id)) {
           const next = new Set(selectedIds);
           next.delete(snoozedMsg.id);
@@ -2615,10 +2638,15 @@ function MailboxList({ searchHost }) {
           if (next.size === 0) setSelectionModeActive(false);
         }
         addNotification({ title: t('message.snoozed.title'), body: snoozedMsg.subject || t('common.noSubject') });
-        api.snoozeMessage(snoozedMsg.id, untilIso).then(refreshCounts).catch(err => {
+        companionsRead.then(withIds => api.snoozeMessage(snoozedMsg.id, untilIso, withIds)).then(() => {
+          snoozeHold.settle();
+          if (threadRow) invalidateThreadCache(threadId);
+          return refreshCounts();
+        }).catch(err => {
           console.error('Snooze failed:', err.message);
-          useStore.getState().restoreMessages([snoozedMsg]);
-          if (!snoozedMsg.is_read) incrementUnread(snoozedMsg.account_id);
+          snoozeHold.release();
+          restoreMessagesIfViewCurrent(viewKey, archiveViewKeyRef, [snoozedMsg]);
+          if (snoozeUnread > 0) incrementUnread(snoozedMsg.account_id, snoozeUnread);
           addNotification({ title: t('message.snoozed.failTitle'), body: t('message.snoozed.failBody') });
         });
         break;
