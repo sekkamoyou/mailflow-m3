@@ -1,4 +1,9 @@
 {
+  "androidSignIn": {
+    "title": "Bei MailFlow für Android anmelden?",
+    "notice": "Bestätigen Sie die Anmeldung nur, wenn Sie sie selbst auf diesem Gerät gestartet haben. Die App erhält Zugriff auf Ihre E-Mails und Kontoeinstellungen.",
+    "open": "App öffnen"
+  },
   "common": {
     "cancel": "Abbrechen",
     "save": "Speichern",
@@ -1542,6 +1547,7 @@
       "recoveryEmailDesc": "Hierhin gehen Links zum Zurücksetzen des Passworts und Anmeldecodes, wenn die Zwei-Faktor-Authentifizierung vorgeschrieben ist und Sie keine Authenticator-App haben. Ein Code ersetzt nie eine Authenticator-App; wenn Sie Ihre verlieren, kann ein Administrator sie ausschalten.",
       "recoveryEmailPh": "ihre@email.de",
       "eventAdminSignInCode": "Anmeldecode ausgestellt",
+      "eventAndroidLogin": "Android-Anmeldung",
       "eventSsoMatchRefused": "SSO-Anmeldung abgelehnt: Benutzername nicht bestätigt",
       "eventAdminUsernameConfirm": "Benutzername für SSO bestätigt",
       "recoveryConfirmPassword": "Bestätigen Sie die Änderung mit Ihrem Passwort",

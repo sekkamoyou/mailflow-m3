@@ -1,4 +1,9 @@
 {
+  "androidSignIn": {
+    "title": "Sign in to MailFlow for Android?",
+    "notice": "Approve only if you started this sign-in on this device. The app will have access to your mail and account settings.",
+    "open": "Open app"
+  },
   "common": {
     "cancel": "Cancel",
     "save": "Save",
@@ -1623,6 +1628,7 @@
       "recoveryEmailDesc": "Password reset links go here, and sign-in codes when two-factor authentication is required and you have no authenticator app. A code never replaces an authenticator app; if you lose yours, an administrator can turn it off.",
       "recoveryEmailPh": "your@email.com",
       "eventAdminSignInCode": "Sign-in code issued",
+      "eventAndroidLogin": "Android sign-in",
       "eventSsoMatchRefused": "SSO sign-in refused: username not confirmed",
       "eventAdminUsernameConfirm": "Username confirmed for SSO",
       "recoveryConfirmPassword": "Confirm the change with your password",

@@ -1,4 +1,9 @@
 {
+  "androidSignIn": {
+    "title": "登录 Android 版 MailFlow？",
+    "notice": "只有当你本人在此设备上发起登录时才可批准。应用将能够访问你的邮件和账户设置。",
+    "open": "打开应用"
+  },
   "common": {
     "cancel": "取消",
     "save": "保存",
@@ -1623,6 +1628,7 @@
       "recoveryEmailDesc": "密码重置链接会发送到此地址；当要求双因素认证而您没有认证器应用时，登录验证码也会发送到这里。验证码绝不会代替认证器应用；如果您丢失了认证器，管理员可以将其关闭。",
       "recoveryEmailPh": "you@email.com",
       "eventAdminSignInCode": "已签发登录验证码",
+      "eventAndroidLogin": "Android 登录",
       "eventSsoMatchRefused": "SSO 登录被拒绝：用户名未确认",
       "eventAdminUsernameConfirm": "已为 SSO 确认用户名",
       "recoveryConfirmPassword": "请使用密码确认此更改",

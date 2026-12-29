@@ -6,6 +6,16 @@ MailFlow M3 is a self-hosted webmail client with a Material 3 interface and a co
 
 [Run MailFlow M3](#run-mailflow-m3) · [Versions and build information](#versions-and-build-information) · [License and third-party notices](#license-and-third-party-notices) · [Upstream MailFlow reference](#upstream-mailflow-reference)
 
+## Android
+
+The native MailFlow M3 client for Android 8.0 and later lives in the separate `mailflow-m3-android` repository. This `dev/companion` branch adds its integration to the existing MailFlow M3 server. Use the backend and Material web client from the **same checkout**. Both clients share the same HTTPS origin, user accounts and PostgreSQL database. The Android signing key stays on the build machine.
+
+For the 4.8.1 backend and 0.10.0 web client, follow [Run MailFlow M3](#run-mailflow-m3) using local builds from this branch. Keep the existing database, encryption and session settings on upgrade. Rebuild both services together. Prebuilt images from the base branch do not include these endpoints. The integration reuses the existing session and key-value tables and adds no migration of its own.
+
+- After deployment, `GET /api/auth/android` should return `{"pkce":"S256"}`. Verify browser approval and return to the app with a test account. The browser must serve the matching Material client for the approval and security screens.
+- Forward `/oauth` and WebSocket upgrades on `/ws` to this backend. The browser account-link outcome is bound to the initiating app session, expires in ten minutes and is consumed once. A backend restart clears pending outcomes.
+- Test live alerts with an opted-in device, then reconnect. Recovery tracks recent eligible arrivals per session. It does not deliver notifications while Android has stopped the app.
+
 ## Screenshots
 
 The screenshots use sample mailboxes. Select an image to open it at full size.

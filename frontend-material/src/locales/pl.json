@@ -1,4 +1,9 @@
 {
+  "androidSignIn": {
+    "title": "Zalogować się do MailFlow na Androida?",
+    "notice": "Zatwierdź tylko własną próbę logowania na tym urządzeniu. Aplikacja uzyska dostęp do poczty i ustawień konta.",
+    "open": "Otwórz aplikację"
+  },
   "common": {
     "cancel": "Anuluj",
     "save": "Zapisz",
@@ -1646,6 +1651,7 @@
       "recoveryEmailDesc": "Tu trafiają linki do resetowania hasła oraz kody logowania, gdy uwierzytelnianie dwuskładnikowe jest wymagane, a nie masz aplikacji uwierzytelniającej. Kod nigdy nie zastępuje aplikacji uwierzytelniającej; jeśli ją zgubisz, administrator może ją wyłączyć.",
       "recoveryEmailPh": "twoj@e-mail.com",
       "eventAdminSignInCode": "Wydano kod logowania",
+      "eventAndroidLogin": "Logowanie Android",
       "eventSsoMatchRefused": "Odmowa logowania SSO: nazwa użytkownika niepotwierdzona",
       "eventAdminUsernameConfirm": "Nazwa użytkownika potwierdzona dla SSO",
       "recoveryConfirmPassword": "Potwierdź zmianę swoim hasłem",

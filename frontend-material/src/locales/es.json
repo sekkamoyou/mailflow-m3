@@ -1,4 +1,9 @@
 {
+  "androidSignIn": {
+    "title": "¿Iniciar sesión en MailFlow para Android?",
+    "notice": "Acepta solo si has solicitado el inicio de sesión en este dispositivo. La aplicación podrá acceder a tu correo y a los ajustes de tu cuenta.",
+    "open": "Abrir aplicación"
+  },
   "common": {
     "cancel": "Cancelar",
     "save": "Guardar",
@@ -1623,6 +1628,7 @@
       "recoveryEmailDesc": "Aquí llegan los enlaces para restablecer la contraseña y los códigos de inicio de sesión cuando la autenticación de dos factores es obligatoria y no tienes app de autenticación. Un código nunca sustituye a una app de autenticación; si pierdes la tuya, un administrador puede desactivarla.",
       "recoveryEmailPh": "tu@correo.com",
       "eventAdminSignInCode": "Código de inicio de sesión emitido",
+      "eventAndroidLogin": "Inicio de sesión en Android",
       "eventSsoMatchRefused": "Inicio de sesión SSO rechazado: nombre de usuario no confirmado",
       "eventAdminUsernameConfirm": "Nombre de usuario confirmado para SSO",
       "recoveryConfirmPassword": "Confirma el cambio con tu contraseña",

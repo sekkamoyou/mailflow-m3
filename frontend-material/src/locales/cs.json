@@ -1,4 +1,9 @@
 {
+  "androidSignIn": {
+    "title": "Přihlásit se do MailFlow pro Android?",
+    "notice": "Potvrďte pouze přihlášení, které jste sami zahájili na tomto zařízení. Aplikace získá přístup k poště a nastavení účtu.",
+    "open": "Otevřít aplikaci"
+  },
   "common": {
     "cancel": "Zrušit",
     "save": "Uložit",
@@ -1981,6 +1986,7 @@
       "recoveryEmailDesc": "Sem chodí odkazy pro obnovení hesla a přihlašovací kódy, když je vyžadováno dvoufázové ověření a nemáte ověřovací aplikaci. Kód nikdy nenahrazuje ověřovací aplikaci; pokud ji ztratíte, může ji správce vypnout.",
       "recoveryEmailPh": "uzivatel@example.com",
       "eventAdminSignInCode": "Vydán přihlašovací kód",
+      "eventAndroidLogin": "Přihlášení Android",
       "eventSsoMatchRefused": "Přihlášení SSO odmítnuto: uživatelské jméno není potvrzeno",
       "eventAdminUsernameConfirm": "Uživatelské jméno potvrzeno pro SSO",
       "recoveryConfirmPassword": "Potvrďte změnu svým heslem",

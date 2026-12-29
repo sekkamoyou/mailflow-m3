@@ -1,4 +1,9 @@
 {
+  "androidSignIn": {
+    "title": "Se connecter à MailFlow pour Android ?",
+    "notice": "Acceptez uniquement si vous avez demandé la connexion sur cet appareil. L’application aura accès à vos messages et aux paramètres du compte.",
+    "open": "Ouvrir l’application"
+  },
   "common": {
     "cancel": "Annuler",
     "save": "Enregistrer",
@@ -1623,6 +1628,7 @@
       "recoveryEmailDesc": "Les liens de réinitialisation du mot de passe arrivent ici, ainsi que les codes de connexion quand l’authentification à deux facteurs est obligatoire et que vous n’avez pas d’application d’authentification. Un code ne remplace jamais une application d’authentification ; si vous perdez la vôtre, un administrateur peut la désactiver.",
       "recoveryEmailPh": "vous@email.fr",
       "eventAdminSignInCode": "Code de connexion émis",
+      "eventAndroidLogin": "Connexion Android",
       "eventSsoMatchRefused": "Connexion SSO refusée : nom d'utilisateur non confirmé",
       "eventAdminUsernameConfirm": "Nom d'utilisateur confirmé pour le SSO",
       "recoveryConfirmPassword": "Confirmez la modification avec votre mot de passe",

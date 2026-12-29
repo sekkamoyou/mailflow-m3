@@ -10,12 +10,21 @@ import { applyLayout } from './layouts.js';
 import LoginPage from './components/LoginPage.jsx';
 import MailApp from './components/MailApp.jsx';
 import LockScreen from './components/LockScreen.jsx';
+import AndroidAuthorization from './components/AndroidAuthorization.jsx';
+import { pendingAndroidLogin, takeSecurityRequest } from './utils/androidLogin.js';
 
 export default function App() {
   const { t } = useTranslation();
   const { user, setUser, loadPreferences, isLocked, setLocked, lockScreen } = useStore();
   const [checking, setChecking] = useState(true);
+  const [android, setAndroid] = useState(pendingAndroidLogin);
   const appDisplayName = useStore(state => state.appDisplayName);
+  useEffect(() => {
+    if (checking || android || isLocked || !user?.id || !takeSecurityRequest(user.id)) return;
+    const store = useStore.getState();
+    store.setAdminTab('security');
+    store.setShowAdmin(true);
+  }, [checking, android, user?.id, isLocked]);
   useEffect(() => {
     let active = true;
     api.getRegistrationStatus().then(data => {
@@ -181,6 +190,10 @@ export default function App() {
         <MaterialProgress />
       </div>
     );
+  }
+
+  if (android && user && !isLocked) {
+    return <AndroidAuthorization user={user} request={android} close={() => setAndroid(null)} />;
   }
 
   return (

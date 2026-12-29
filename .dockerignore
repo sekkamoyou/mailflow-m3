@@ -5,4 +5,6 @@
 !**/.env.example
 certs
 *.local
+android/
+output/mailflow-android/
 .git

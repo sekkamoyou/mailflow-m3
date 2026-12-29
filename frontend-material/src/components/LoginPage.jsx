@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useStore } from '../store/index.js';
 import { api } from '../utils/api.js';
+import { takeAndroidProvider } from '../utils/androidLogin.js';
 import LogoMark from './LogoMark.jsx';
 import PasswordInput from './PasswordInput.jsx';
 import { MaterialIcon } from '../material/controls.jsx';
@@ -69,7 +70,11 @@ export default function LoginPage() {
 
     // Load SSO providers
     api.oidc.getProviders()
-      .then(data => setOidcProviders(data.providers || []))
+      .then(data => {
+        setOidcProviders(data.providers || []);
+        const androidStart = takeAndroidProvider(data.providers);
+        if (androidStart) window.location.replace(androidStart);
+      })
       .catch(() => {});
 
     // Show any SSO error from a redirect callback

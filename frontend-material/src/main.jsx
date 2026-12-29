@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import App from './App.jsx';
+import { captureAndroidLogin } from './utils/androidLogin.js';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
 import './index.css';
 import '@fontsource/roboto/400.css';
@@ -14,6 +15,8 @@ import './material/shell.css';
 import './material/auth.css';
 import { i18nReady } from './i18n.js';
 import './plugins/index.js'; // register bundled plugins' UI slots before first paint
+
+captureAndroidLogin();
 
 // Compatibility mouse events after a tap must not restore hover feedback.
 const trackPointer = event => {

@@ -1,4 +1,9 @@
 {
+  "androidSignIn": {
+    "title": "Android 앱에 로그인할까요?",
+    "notice": "이 기기에서 직접 로그인을 요청한 경우에만 승인하세요. 앱에서 메일과 계정 설정에 접근할 수 있습니다.",
+    "open": "앱 열기"
+  },
   "common": {
     "edit": "편집",
     "delete": "삭제",
@@ -1623,6 +1628,7 @@
       "recoveryEmailDesc": "비밀번호 재설정 링크와, 2단계 인증이 필수이고 인증 앱이 없을 때의 로그인 코드가 이 주소로 전송됩니다. 코드는 인증 앱을 대신하지 않습니다. 인증 앱을 잃어버린 경우 관리자가 끌 수 있습니다.",
       "mfaSsoLockedNotice": "비밀번호 로그인이 비활성화된 경우 MFA 적용이 적용되지 않습니다. 사용자는 자체 MFA 요구 사항을 관리하는 SSO를 통해 인증합니다.",
       "eventAdminSignInCode": "로그인 코드 발급됨",
+      "eventAndroidLogin": "Android 로그인",
       "eventSsoMatchRefused": "SSO 로그인 거부됨: 사용자 이름이 확인되지 않음",
       "eventAdminUsernameConfirm": "SSO용 사용자 이름 확인됨",
       "recoveryConfirmPassword": "비밀번호로 변경을 확인하세요",

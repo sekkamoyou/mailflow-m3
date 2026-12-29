@@ -1,4 +1,9 @@
 {
+  "androidSignIn": {
+    "title": "Accedere a MailFlow per Android?",
+    "notice": "Conferma solo se hai avviato tu l’accesso su questo dispositivo. L’app avrà accesso alla posta e alle impostazioni del tuo account.",
+    "open": "Apri app"
+  },
   "common": {
     "cancel": "Annulla",
     "save": "Salva",
@@ -1623,6 +1628,7 @@
       "recoveryEmailDesc": "Qui arrivano i link per reimpostare la password e i codici di accesso quando l’autenticazione a due fattori è obbligatoria e non hai un’app di autenticazione. Un codice non sostituisce mai un’app di autenticazione; se perdi la tua, un amministratore può disattivarla.",
       "recoveryEmailPh": "tua@email.it",
       "eventAdminSignInCode": "Codice di accesso emesso",
+      "eventAndroidLogin": "Accesso Android",
       "eventSsoMatchRefused": "Accesso SSO rifiutato: nome utente non confermato",
       "eventAdminUsernameConfirm": "Nome utente confermato per l'SSO",
       "recoveryConfirmPassword": "Conferma la modifica con la tua password",
