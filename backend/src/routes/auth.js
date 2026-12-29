@@ -33,6 +33,8 @@ import { DEFAULT_SESSION_DAYS, parseSessionDays, rememberSessionDays, sessionLif
 import { passwordProblem } from '../services/accountRules.js';
 import { issueAndroidGrant, redeemAndroidGrant } from '../services/androidLogin.js';
 import { STASH_TOKEN_RE, putStash, takeStash, clearSessionStashes } from '../services/lockComposeStash.js';
+import { UUID_RE } from '../utils/uuid.js';
+import { androidMessageDetails, hashAndroidSession, isValidAndroidKeys, sendAndroidTestPush } from '../services/androidWebPush.js';
 
 const router = Router();
 
@@ -1313,26 +1315,47 @@ router.post('/reset-password', authLimiter, async (req, res) => {
 
 // ── Web Push ──────────────────────────────────────────────────────────────────
 
+function requirePushSession(req, res, { sessionId = false } = {}) {
+  if (req.apiToken) {
+    res.status(403).json({ error: 'Session authentication required' });
+    return false;
+  }
+  if (!req.session?.userId) {
+    res.status(401).json({ error: 'Not authenticated' });
+    return false;
+  }
+  if (sessionId && (typeof req.sessionID !== 'string' || !req.sessionID)) {
+    res.status(401).json({ error: 'Not authenticated' });
+    return false;
+  }
+  return true;
+}
+
 // Returns the VAPID public key so the frontend can subscribe via PushManager.
 router.get('/push/vapid-key', (req, res) => {
   if (!req.session.userId) return res.status(401).json({ error: 'Not authenticated' });
   if (!pushConfigured) {
     return res.status(503).json({ error: 'Push notifications are not configured on this server.' });
   }
-  res.json({ publicKey: process.env.VAPID_PUBLIC_KEY });
+  res.json({ publicKey: process.env.VAPID_PUBLIC_KEY, androidPush: 1 });
 });
 
 // Store a push subscription for the current user/device.
 // The browser generates a unique endpoint + encryption keys on subscribe().
 // We upsert so that re-subscribing (e.g. after clearing browser data) just
-// refreshes the keys rather than creating a duplicate row.
+// refreshes the keys rather than creating a duplicate row. Android's native
+// subscription is bound to the app session that registered it.
 router.post('/push/subscribe', async (req, res) => {
-  if (!req.session.userId) return res.status(401).json({ error: 'Not authenticated' });
-  const { endpoint, keys } = req.body || {};
+  const { endpoint, keys, android } = req.body || {};
+  const isAndroid = android === true;
+  if (!requirePushSession(req, res, { sessionId: isAndroid })) return;
   if (!endpoint || typeof endpoint !== 'string' ||
       !keys?.p256dh || typeof keys.p256dh !== 'string' ||
       !keys?.auth   || typeof keys.auth   !== 'string') {
     return res.status(400).json({ error: 'Invalid push subscription object.' });
+  }
+  if (isAndroid && (endpoint.length > 2048 || !isValidAndroidKeys(keys))) {
+    return res.status(400).json({ error: 'Invalid Android push subscription object.' });
   }
   // Validate the push endpoint — a logged-in user could otherwise register an
   // internal URL and use new-mail events to make the server POST to it (SSRF).
@@ -1340,22 +1363,84 @@ router.post('/push/subscribe', async (req, res) => {
   try { endpointUrl = new URL(endpoint); } catch {
     return res.status(400).json({ error: 'Push endpoint is not a valid URL.' });
   }
-  if (endpointUrl.protocol !== 'https:') {
-    return res.status(400).json({ error: 'Push endpoint must use HTTPS.' });
+  if (endpointUrl.protocol !== 'https:' || endpointUrl.username || endpointUrl.password || endpointUrl.hash) {
+    return res.status(400).json({ error: 'Push endpoint must use HTTPS without credentials or fragments.' });
   }
   const hostErr = await validateHost(endpointUrl.hostname);
   if (hostErr) return res.status(400).json({ error: 'Push endpoint host is not allowed.' });
+  const sessionHash = isAndroid ? hashAndroidSession(req.sessionID) : null;
   try {
     await query(
-      `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (user_id, endpoint) DO UPDATE SET p256dh = $3, auth = $4`,
-      [req.session.userId, endpoint, keys.p256dh, keys.auth]
+      `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, android_session_hash)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (user_id, endpoint) DO UPDATE
+       SET p256dh = $3, auth = $4, android_session_hash = $5`,
+      [req.session.userId, endpoint, keys.p256dh, keys.auth, sessionHash]
     );
     res.json({ ok: true });
   } catch (err) {
     console.error('push/subscribe error:', err.message);
     res.status(500).json({ error: 'Failed to save push subscription.' });
+  }
+});
+
+// Details for the message ids an Android push announced, for the current user only.
+router.post('/push/android-details', async (req, res) => {
+  if (!requirePushSession(req, res)) return;
+  const ids = req.body?.ids;
+  if (!Array.isArray(ids) || ids.length > 50 ||
+      ids.some(id => typeof id !== 'string' || !UUID_RE.test(id))) {
+    return res.status(400).json({ error: 'Invalid message IDs' });
+  }
+  try {
+    const messages = await androidMessageDetails(req.session.userId, ids);
+    res.json({ messages });
+  } catch (err) {
+    console.error('push/android-details error:', err.message);
+    res.status(500).json({ error: 'Failed to load message details.' });
+  }
+});
+
+// Send a test notification only to the current session's own Android subscription.
+router.post('/push/test', async (req, res) => {
+  if (!requirePushSession(req, res, { sessionId: true })) return;
+  if (!pushConfigured) {
+    return res.status(503).json({ error: 'Push notifications are not configured on this server.' });
+  }
+  const { endpoint, nonce } = req.body || {};
+  if (typeof endpoint !== 'string' || !endpoint || endpoint.length > 2048 ||
+      typeof nonce !== 'string' || !UUID_RE.test(nonce)) {
+    return res.status(400).json({ error: 'endpoint and nonce are required.' });
+  }
+  let endpointUrl;
+  try { endpointUrl = new URL(endpoint); } catch {
+    return res.status(400).json({ error: 'Push endpoint is not a valid URL.' });
+  }
+  if (endpointUrl.protocol !== 'https:' || endpointUrl.username || endpointUrl.password || endpointUrl.hash) {
+    return res.status(400).json({ error: 'Push endpoint must use HTTPS without credentials or fragments.' });
+  }
+  const limit = await rlConsume(`push-test:${req.session.userId}`, 5, 60 * 1000);
+  if (limit.limited) {
+    res.setHeader('Retry-After', String(Math.max(1, Math.ceil((limit.resetMs || 0) / 1000))));
+    return res.status(429).json({ error: 'Too many test notifications. Please try again later.' });
+  }
+  try {
+    const result = await sendAndroidTestPush({
+      userId: req.session.userId,
+      sessionHash: hashAndroidSession(req.sessionID),
+      endpoint,
+      nonce,
+    });
+    if (!result.found) return res.status(404).json({ error: 'Android push subscription not found.' });
+    if (!result.sent) {
+      return res.status(result.stale ? 410 : 502).json({
+        error: result.stale ? 'Push subscription is no longer valid.' : 'Test notification could not be sent.',
+      });
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('push/test error:', err.message);
+    res.status(500).json({ error: 'Failed to send test notification.' });
   }
 });
 

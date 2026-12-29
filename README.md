@@ -12,11 +12,12 @@ MailFlow M3 is a self-hosted webmail client with a Material 3 interface and a co
 
 This `dev/companion` branch adds Android integration to the existing MailFlow M3 server. Build the backend and Material web client from the **same checkout**. Both clients share the same HTTPS origin, user accounts and PostgreSQL database. The Android signing key stays on the build machine.
 
-For the 4.8.1 backend and 0.10.0 web client, follow [Run MailFlow M3](#run-mailflow-m3) using local builds from this branch. Keep the existing database, encryption and session settings on upgrade. Rebuild both services together. Prebuilt images from the base branch do not include these endpoints. The integration reuses the existing session and key-value tables and adds no migration of its own.
+For the 4.8.1 backend and 0.10.0 web client, follow [Run MailFlow M3](#run-mailflow-m3) using local builds from this branch. Keep the existing database, encryption and session settings on upgrade. Rebuild both services together. Prebuilt images from the base branch do not include these endpoints. Migration `0088_android_push_subscriptions.sql` adds a nullable session reference to the existing Web Push subscription table. Run the normal migrations on upgrade. Existing browser subscriptions keep working.
 
 - After deployment, `GET /api/auth/android` should return `{"pkce":"S256"}`. Verify browser approval and return to the app with a test account. The browser must serve the matching Material client for the approval and security screens.
 - Forward `/oauth` and WebSocket upgrades on `/ws` to this backend. The browser account-link outcome is bound to the initiating app session, expires in ten minutes and is consumed once. A backend restart clears pending outcomes.
-- Test live alerts with an opted-in device, then reconnect. Recovery tracks recent eligible arrivals per session. It does not deliver notifications while Android has stopped the app.
+- Reuse the existing Web Push VAPID keys. The Android client can register the same way as a browser. For a session-bound Android subscription the server sends encrypted message IDs and counts. It fetches sender and subject details through an authenticated request when the device receives the push. The server skips locked sessions and retires expired registrations.
+- In **Settings → Notifications**, enable live alerts and send a test notification. A delivery test targets only the current device subscription. Automatic mode falls back to a direct WebSocket if registration fails. Recovery tracks recent eligible arrivals per session. A force-stopped app requires a user launch to resume alerts.
 
 ## Screenshots
 

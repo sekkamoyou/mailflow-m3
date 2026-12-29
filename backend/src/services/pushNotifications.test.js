@@ -79,7 +79,89 @@ describe('avatar metadata in device-scoped Web Push payloads', () => {
     webPush.sendNotification.mockRejectedValueOnce({ statusCode: 410 });
     await sendPushToUser('user-1', { title: 'Scheduled', url: '/?scheduled=one' });
     expect(JSON.parse(webPush.sendNotification.mock.calls[0][1])).toEqual({ title: 'Scheduled', url: '/?scheduled=one' });
-    expect(query).toHaveBeenLastCalledWith('DELETE FROM push_subscriptions WHERE id = ANY($1)', [[1]]);
+    const [sql, params] = query.mock.calls.at(-1);
+    expect(sql).toContain('DELETE FROM push_subscriptions p');
+    expect(sql).toContain('p.id = s.id');
+    expect(sql).toContain('p.endpoint = s.endpoint');
+    expect(sql).toContain('p.p256dh = s.p256dh');
+    expect(sql).toContain('p.auth = s.auth');
+    expect(sql).toContain('p.android_session_hash IS NOT DISTINCT FROM s.android_session_hash');
+    expect(params).toEqual([[1], ['https://push.example.invalid/1'], ['test'], ['test'], [null]]);
+  });
+});
+
+describe('Android Web Push delivery', () => {
+  const hash = 'a'.repeat(64);
+  const androidRow = (id, extra = {}) => ({
+    id, endpoint: `https://push.example.invalid/android-${id}`, p256dh: 'test', auth: 'test',
+    android_session_hash: hash, android_deliverable: true, android_stale: false, ...extra,
+  });
+
+  it('sends opaque Android payloads only to live unlocked sessions and prunes expired ones', async () => {
+    const live = androidRow(11);
+    const locked = androidRow(12, { android_deliverable: false });
+    const stale = androidRow(13, { android_deliverable: false, android_stale: true });
+    query.mockResolvedValueOnce({ rows: [live, locked, stale] }).mockResolvedValueOnce({ rows: [] });
+    await sendPushToUser('android-user', {
+      title: 'Alice', body: 'Private subject', url: `/?m=${MID}`, avatarMessageId: MID,
+      pushMessageIds: [MID], unreadCount: 4,
+    });
+    expect(query.mock.calls[0][0]).toContain('encode(sha256(convert_to(s.sid, \'UTF8\')), \'hex\') = p.android_session_hash');
+    expect(query.mock.calls[0][0]).toContain("s.sess->>'userId' = s.user_id");
+    expect(query.mock.calls[0][0]).toContain("COALESCE(s.sess->>'locked', 'false') = 'false'");
+    expect(webPush.sendNotification).toHaveBeenCalledTimes(1);
+    expect(webPush.sendNotification.mock.calls[0][0].endpoint).toBe(live.endpoint);
+    const body = JSON.parse(webPush.sendNotification.mock.calls[0][1]);
+    expect(body).toEqual({ type: 'mailflow_android', ids: [MID], unreadCount: 4 });
+    expect(body).not.toHaveProperty('title');
+    expect(body).not.toHaveProperty('body');
+    expect(query.mock.calls.at(-1)[1]).toEqual([
+      [stale.id], [stale.endpoint], [stale.p256dh], [stale.auth], [hash],
+    ]);
+  });
+
+  it('sends scheduled status by validated tag without the browser title or body', async () => {
+    const row = androidRow(21);
+    query.mockResolvedValueOnce({ rows: [row] });
+    await sendPushToUser('android-scheduled-user', {
+      title: 'Subject', body: 'Not sent: reason', tag: `scheduled-${MID}`, url: `/?scheduled=${MID}`,
+    });
+    expect(JSON.parse(webPush.sendNotification.mock.calls[0][1])).toEqual({
+      type: 'mailflow_scheduled', scheduledId: MID,
+    });
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps read pushes unchanged for Android rows', async () => {
+    const endpoint = 'https://push.example.invalid/android-read';
+    const notificationId = '33333333-3333-4333-8333-333333333333';
+    recordMailNotification('android-read-user', { endpoint, notificationId, messageIds: [MID] });
+    query.mockResolvedValueOnce({
+      rows: [androidRow(31, { endpoint })],
+    });
+    await sendReadPush('android-read-user', [MID]);
+    expect(JSON.parse(webPush.sendNotification.mock.calls[0][1])).toEqual({ type: 'mailflow_read', readMessageIds: [MID] });
+    expect(webPush.sendNotification.mock.calls[0][2]).toMatchObject({ TTL: 90 });
+  });
+
+  it('still prunes expired Android subscriptions when no session can receive', async () => {
+    const stale = androidRow(41, { android_deliverable: false, android_stale: true });
+    query.mockResolvedValueOnce({ rows: [stale] }).mockResolvedValueOnce({ rows: [] });
+    await sendPushToUser('android-stale-only', { title: 'Mail' });
+    expect(webPush.sendNotification).not.toHaveBeenCalled();
+    expect(query.mock.calls.at(-1)[0]).toContain('DELETE FROM push_subscriptions p');
+    expect(query.mock.calls.at(-1)[1][0]).toEqual([stale.id]);
+  });
+
+  it('does not log push endpoints or payload errors with tokens when delivery fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      webPush.sendNotification.mockRejectedValueOnce(new Error('https://push.example.invalid/secret-token failed'));
+      await sendPushToUser('log-user', { title: 'Mail' });
+      expect(warn.mock.calls[0][0]).toBe('Push send failed for user log-user:');
+      expect(warn.mock.calls[0].join(' ')).not.toContain('push.example.invalid');
+      expect(warn.mock.calls[0].join(' ')).not.toContain('secret-token');
+    } finally { warn.mockRestore(); }
   });
 });
 
